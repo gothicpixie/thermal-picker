@@ -18,14 +18,17 @@ use crate::model::Remembered;
 use crate::open_photo::OpenPhoto;
 use crate::photo::{Photo, PhotoError};
 use crate::saved_photo::SavedPhoto;
+use crate::settings::Settings;
 use crate::system::{self, Chosen};
 use crate::temperatures::Unit;
 use crate::theme;
 use crate::thermal::ThermalPhoto;
+use crate::update::{self, Updates};
 use crate::work::{Store, Work};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 
 /// What the app uses outside its window. Tests bring their own.
 pub struct Outside {
@@ -33,8 +36,11 @@ pub struct Outside {
     pub camera: Option<Driver>,
     /// For photos taken with the app.
     pub photos: PathBuf,
-    /// For what was added to each photo, and for the cameras the app got to know.
+    /// For the settings, what was added to each photo, and the cameras the app got to
+    /// know.
     pub work: PathBuf,
+    /// `None` where the app cannot be downloaded.
+    pub updates: Option<update::Fetch>,
     pub is_phone: bool,
 }
 
@@ -49,6 +55,10 @@ impl Outside {
             work: folder(dirs::data_dir()),
             #[cfg(target_os = "android")]
             work: system::data_folder(),
+            #[cfg(not(phone))]
+            updates: Some(Arc::new(|| system::fetch(update::LATEST))),
+            #[cfg(phone)]
+            updates: None,
             is_phone: cfg!(phone),
         }
     }
@@ -67,7 +77,12 @@ pub struct App {
     /// While the camera is on.
     aim: Option<Aim>,
     problem: Option<String>,
-    saved: Option<Saved>,
+    news: Option<News>,
+    settings: Settings,
+    settings_file: PathBuf,
+    /// Instead of the photo.
+    shows_settings: bool,
+    updates: Option<Updates>,
     /// Unit for showing readings.
     unit: Unit,
     command_last_held: f64,
@@ -88,12 +103,28 @@ fn deliver_to(inbox: &Inbox, ctx: &egui::Context) -> system::Deliver {
     })
 }
 
-/// A file that was just saved.
-struct Saved {
+/// Something good to know for a while.
+struct News {
     message: String,
-    file: PathBuf,
+    about: About,
     /// When it was first shown.
     since: Option<f64>,
+}
+
+enum About {
+    /// It was just saved.
+    File(PathBuf),
+    Update,
+}
+
+impl News {
+    fn new(message: String, about: About) -> Self {
+        Self {
+            message,
+            about,
+            since: None,
+        }
+    }
 }
 
 impl App {
@@ -107,6 +138,14 @@ impl App {
         let inbox = Arc::default();
         #[cfg(target_os = "android")]
         system::finish_choosing(deliver_to(&inbox, ctx));
+        let settings_file = outside.work.join("Settings.json");
+        let settings = Settings::load(&settings_file);
+        let mut updates = outside.updates.map(Updates::new);
+        if let Some(updates) = &mut updates
+            && settings.check_for_updates
+        {
+            updates.ask(ctx);
+        }
         Self {
             camera: outside.camera,
             cameras: Arc::new(Remembered::load(outside.work.join("Cameras"))),
@@ -117,8 +156,12 @@ impl App {
             kept: Work::default(),
             aim: None,
             problem: None,
-            saved: None,
-            unit: Unit::Fahrenheit,
+            news: None,
+            settings,
+            settings_file,
+            shows_settings: false,
+            updates,
+            unit: settings.unit.unwrap_or(Unit::Fahrenheit),
             command_last_held: f64::NEG_INFINITY,
             inbox,
             icon: None,
@@ -208,10 +251,12 @@ impl App {
         self.kept = self.store.load(&photo.id, photo.size);
         photo.restore(self.kept.clone());
         photo.by_finger = self.is_phone;
-        self.unit = photo.usual_unit().unwrap_or(self.unit);
+        let unit = self.settings.unit.or(photo.usual_unit());
+        self.unit = unit.unwrap_or(self.unit);
         self.photo = Some(photo);
         self.problem = None;
-        self.saved = None;
+        self.news = None;
+        self.shows_settings = false;
         if let Some(aim) = &mut self.aim {
             aim.hide(ctx);
         }
@@ -252,7 +297,8 @@ impl App {
     fn aim(&mut self, ctx: &egui::Context) {
         let Some(camera) = &self.camera else { return };
         self.problem = None;
-        self.saved = None;
+        self.news = None;
+        self.shows_settings = false;
         match &mut self.aim {
             Some(aim) => aim.show(),
             None => self.aim = Some(Aim::start(ctx, camera.clone(), self.cameras.clone())),
@@ -261,6 +307,54 @@ impl App {
 
     fn is_aiming(&self) -> bool {
         self.aim.as_ref().is_some_and(Aim::is_shown)
+    }
+
+    fn shows_photo(&self) -> bool {
+        self.photo.is_some() && !self.is_aiming() && !self.shows_settings
+    }
+
+    fn open_settings(&mut self, ctx: &egui::Context) {
+        self.shows_settings = true;
+        if let Some(aim) = &mut self.aim {
+            aim.hide(ctx);
+        }
+        if self
+            .news
+            .as_ref()
+            .is_some_and(|news| matches!(news.about, About::Update))
+        {
+            self.news = None;
+        }
+    }
+
+    fn change_settings(&mut self, settings: Settings) {
+        if settings == self.settings {
+            return;
+        }
+        if settings.unit != self.settings.unit {
+            self.unit = settings.unit.unwrap_or(self.unit);
+        }
+        self.settings = settings;
+        if let Err(error) = settings.save(&self.settings_file) {
+            self.problem = Some(format!(
+                "Your settings will be gone when you close the app, because they could not be \
+                 saved: {error}"
+            ));
+        }
+    }
+
+    /// Tells about a newer version, unless the settings are open and show it anyway.
+    fn update_updates(&mut self) {
+        let Some(updates) = &mut self.updates else {
+            return;
+        };
+        if !updates.receive() || self.shows_settings || self.news.is_some() {
+            return;
+        }
+        if let Some(release) = updates.newer() {
+            let message = format!("Version {} is available.", release.version);
+            self.news = Some(News::new(message, About::Update));
+        }
     }
 
     fn take_photo(&mut self, ctx: &egui::Context, frame: &Frame) {
@@ -286,11 +380,8 @@ impl App {
             Ok(()) => {
                 let home = dirs::home_dir().unwrap_or_default();
                 let folder = self.photos.strip_prefix(home).unwrap_or(&self.photos);
-                self.saved = Some(Saved {
-                    message: format!("Saved in {}", folder.display()),
-                    file: path,
-                    since: None,
-                });
+                let message = format!("Saved in {}", folder.display());
+                self.news = Some(News::new(message, About::File(path)));
             }
             Err(error) => {
                 self.problem = Some(format!("The photo could not be saved in {folder}: {error}"));
@@ -319,7 +410,7 @@ impl App {
             };
             let picture = folder.join(name.replace('/', "-"));
             self.export_to(&picture);
-            if self.saved.take().is_some() {
+            if self.news.take().is_some() {
                 let table = picture.with_extension("csv");
                 system::share(&[picture, table]);
             }
@@ -335,7 +426,7 @@ impl App {
             Some(extension) if is_png(extension) => picture.to_owned(),
             _ => picture.with_added_extension("png"),
         };
-        self.saved = None;
+        self.news = None;
         self.problem = None;
         let name = |path: &Path| {
             let name = path.file_name().unwrap_or_default();
@@ -343,11 +434,8 @@ impl App {
         };
         match export::export(photo, self.unit, &picture) {
             Ok(table) => {
-                self.saved = Some(Saved {
-                    message: format!("Exported {} and {}", name(&picture), name(&table)),
-                    file: picture,
-                    since: None,
-                });
+                let message = format!("Exported {} and {}", name(&picture), name(&table));
+                self.news = Some(News::new(message, About::File(picture)));
             }
             Err(error) => {
                 let name = name(&picture);
@@ -394,8 +482,14 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
             self.choose_file(ctx);
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&EXPORT)) && !self.is_aiming() {
+        if ctx.input_mut(|i| i.consume_shortcut(&EXPORT)) && self.shows_photo() {
             self.choose_export();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&SETTINGS)) {
+            self.open_settings(ctx);
+        }
+        if self.shows_settings && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.shows_settings = false;
         }
 
         // Pasting a picture sends no paste event, only the V key coming up,
@@ -421,7 +515,7 @@ impl App {
             self.command_last_held = f64::NEG_INFINITY;
             self.paste(ctx);
         }
-        if !self.is_aiming()
+        if self.shows_photo()
             && let Some(photo) = &mut self.photo
         {
             photo.handle_keys(ctx);

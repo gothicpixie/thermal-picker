@@ -17,12 +17,15 @@ mod panel;
 pub mod photo;
 mod run;
 pub mod saved_photo;
+mod settings;
+mod settings_page;
 mod system;
 pub mod temperatures;
 mod theme;
 pub mod thermal;
 #[cfg(target_os = "macos")]
 mod title_bar;
+pub mod update;
 mod view;
 mod widgets;
 mod work;

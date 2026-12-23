@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use crate::temperatures::Size;
-use crate::work::name_for;
+use crate::work::{self, name_for};
 
 /// To add a camera, put its file here.
 const BUILT_IN: [&str; 1] = [include_str!("../assets/cameras/hti-ht-203h.json")];
@@ -177,10 +177,7 @@ impl Remembered {
             }
         };
         drop(models);
-        fs::create_dir_all(&self.folder)?;
-        let unfinished = file.with_extension("new");
-        fs::write(&unfinished, text)?;
-        fs::rename(unfinished, file)
+        work::write(&file, &text)
     }
 
     pub fn forget(&self, model: &Model) -> io::Result<()> {

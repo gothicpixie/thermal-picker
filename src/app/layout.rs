@@ -9,10 +9,12 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icons;
 
-use super::App;
+use super::{About, App};
 use crate::aim::Choice;
+use crate::settings_page;
 use crate::system;
 use crate::theme;
+use crate::update::Updates;
 use crate::widgets::{self, Look, Tone};
 
 /// Narrower than this, the window is laid out as on a phone.
@@ -40,6 +42,7 @@ impl eframe::App for App {
         self.handle_input(&ctx);
         self.open_chosen(&ctx);
         self.update_camera(&ctx);
+        self.update_updates();
         if let Some(photo) = &mut self.photo {
             photo.update_temperatures();
         }
@@ -102,7 +105,7 @@ impl App {
         match action {
             Action::Open | Action::Paste => true,
             Action::TakePhoto => !self.is_aiming(),
-            Action::Export => self.photo.is_some() && !self.is_aiming(),
+            Action::Export => self.shows_photo(),
         }
     }
 
@@ -141,12 +144,14 @@ impl App {
             .with_min_x(bar.left() + left)
             .with_max_x(bar.right() - 14.0);
         let content = UiBuilder::new().max_rect(bar);
+        let mut open_settings = false;
         ui.scope_builder(content.layout(Layout::left_to_right(Align::Center)), |ui| {
             button(ui, Action::Open, Look::Normal, can[0]);
             if self.has(Action::Paste) {
                 button(ui, Action::Paste, Look::Normal, can[1]);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                open_settings = self.settings_button(ui);
                 if self.has(Action::TakePhoto) {
                     button(ui, Action::TakePhoto, Look::Main, can[2]);
                 }
@@ -164,13 +169,28 @@ impl App {
             });
         });
         self.unit = unit;
+        if open_settings {
+            self.open_settings(ui.ctx());
+        }
         if let Some(action) = action {
             self.act(ui.ctx(), action);
         }
     }
 
+    /// Has a dot if there is an update.
+    fn settings_button(&self, ui: &mut Ui) -> bool {
+        let has_update = self.updates.as_ref().and_then(Updates::newer).is_some();
+        let button = widgets::button(ui, icons::GEAR, "Settings", Look::Icon, true);
+        if has_update {
+            let corner = button.rect.right_top() + vec2(-7.0, 7.0);
+            ui.painter().circle_filled(corner, 4.0, theme::ACCENT);
+        }
+        button.clicked()
+    }
+
     fn title(&self) -> Option<&str> {
         match &self.photo {
+            _ if self.shows_settings => None,
             _ if self.is_aiming() => Some("Take a photo"),
             Some(photo) => Some(&photo.name),
             None => None,
@@ -190,6 +210,9 @@ impl App {
                     .with_max_x(bar.right() - 14.0);
                 let content = UiBuilder::new().max_rect(bar);
                 ui.scope_builder(content.layout(Layout::right_to_left(Align::Center)), |ui| {
+                    if self.settings_button(ui) {
+                        self.open_settings(ui.ctx());
+                    }
                     let mut unit = self.unit;
                     widgets::unit_switch(ui, &mut unit, "Show in");
                     self.unit = unit;
@@ -234,6 +257,14 @@ impl App {
         let margin = if is_narrow { 12.0 } else { 16.0 };
         let canvas = egui::Frame::new().fill(theme::CANVAS).inner_margin(margin);
         let canvas = egui::CentralPanel::default().frame(canvas);
+        if self.shows_settings {
+            let mut settings = self.settings;
+            let updates = self.updates.as_mut();
+            let page = |ui: &mut Ui| settings_page::show(ui, &mut settings, updates);
+            self.shows_settings = !canvas.show(ui, page).inner;
+            self.change_settings(settings);
+            return;
+        }
         let aim = self.aim.as_mut().filter(|aim| aim.is_shown());
         if let Some(aim) = aim {
             let choice = canvas.show(ui, |ui| aim.ui(ui, self.unit)).inner;
@@ -286,27 +317,27 @@ impl App {
     fn message(&mut self, ctx: &egui::Context, is_narrow: bool) {
         const STAYS: f64 = 12.0;
         let now = ctx.input(|i| i.time);
-        if let Some(saved) = &mut self.saved {
-            let since = *saved.since.get_or_insert(now);
+        if let Some(news) = &mut self.news {
+            let since = *news.since.get_or_insert(now);
             if now - since > STAYS {
-                self.saved = None;
+                self.news = None;
             } else {
                 let left = Duration::from_secs_f64(STAYS - (now - since) + 0.1);
                 ctx.request_repaint_after(left);
             }
         }
-        let (tone, text, file) = match (&self.problem, &self.saved) {
+        let (tone, text, about) = match (&self.problem, &self.news) {
             (Some(problem), _) => (Tone::Error, problem, None),
-            (None, Some(saved)) => (Tone::Good, &saved.message, Some(&saved.file)),
+            (None, Some(news)) => (Tone::Good, &news.message, Some(&news.about)),
             (None, None) => return,
         };
-        let mut close = false;
+        let (mut close, mut open_settings) = (false, false);
         let width = (ctx.content_rect().width() - 24.0).min(560.0);
         // In the middle of the photo's part of the window, above the line of
         // hints or the bar at the bottom.
         let offset = if is_narrow {
             vec2(0.0, -76.0)
-        } else if self.photo.is_some() && !self.is_aiming() {
+        } else if self.shows_photo() {
             vec2(-PANEL / 2.0, -60.0)
         } else {
             vec2(0.0, -24.0)
@@ -326,8 +357,8 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(14, 9))
                     .shadow(shadow)
                     .show(ui, |ui| {
-                        // Icon, gaps, cross and the button for the file.
-                        let others = if file.is_some() { 190.0 } else { 66.0 };
+                        // Icon, gaps, cross and the button.
+                        let others = if about.is_some() { 190.0 } else { 66.0 };
                         let (room, font) = (width - 28.0 - others, theme::body(13.5));
                         let text = ui.painter().layout(text.clone(), font, theme::TEXT, room);
                         ui.horizontal(|ui| {
@@ -336,17 +367,23 @@ impl App {
                             ui.label(icon.color(tone.colour()));
                             ui.label(text);
                             ui.add_space(4.0);
-                            #[cfg_attr(phone, expect(unused_variables))]
-                            if let Some(file) = file {
-                                let show = if cfg!(target_os = "macos") {
-                                    "Show in Finder"
-                                } else {
-                                    "Show in folder"
-                                };
-                                if ui.button(show).clicked() {
-                                    #[cfg(not(phone))]
-                                    system::show_in_folder(file);
+                            match about {
+                                #[cfg_attr(phone, expect(unused_variables))]
+                                Some(About::File(file)) => {
+                                    let show = if cfg!(target_os = "macos") {
+                                        "Show in Finder"
+                                    } else {
+                                        "Show in folder"
+                                    };
+                                    if ui.button(show).clicked() {
+                                        #[cfg(not(phone))]
+                                        system::show_in_folder(file);
+                                    }
                                 }
+                                Some(About::Update) => {
+                                    open_settings = ui.button("See what's new").clicked();
+                                }
+                                None => {}
                             }
                             close = widgets::remove_button(ui, "Close message");
                         });
@@ -354,7 +391,10 @@ impl App {
             });
         if close {
             self.problem = None;
-            self.saved = None;
+            self.news = None;
+        }
+        if open_settings {
+            self.open_settings(ctx);
         }
     }
 }

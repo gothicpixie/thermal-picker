@@ -115,29 +115,49 @@ pub fn remove_button(ui: &mut Ui, name: &str) -> bool {
 
 /// °F or °C.
 pub fn unit_switch(ui: &mut Ui, unit: &mut Unit, what_for: &str) {
-    const SIDE: Vec2 = vec2(34.0, 22.0);
     let units = [Unit::Fahrenheit, Unit::Celsius];
-    let (area, _) = ui.allocate_exact_size(vec2(SIDE.x * 2.0 + 6.0, SIDE.y + 6.0), Sense::hover());
+    let names = units.map(|unit| format!("{what_for} {}", unit.symbol()));
+    let choices = [0, 1].map(|i| (units[i].symbol(), names[i].as_str()));
+    let mut chosen = usize::from(*unit == Unit::Celsius);
+    segments(ui, what_for, &mut chosen, &choices);
+    *unit = units[chosen];
+}
+
+/// A few choices side by side. Each has a text to show and one for screen readers.
+pub fn segments(ui: &mut Ui, id: &str, chosen: &mut usize, choices: &[(&str, &str)]) {
+    const HEIGHT: f32 = 22.0;
     let painter = ui.painter().clone();
+    let text = |text: &str, colour| painter.layout_no_wrap(text.into(), theme::bold(13.0), colour);
+    let mut places = Vec::new();
+    let mut width = 3.0;
+    for (shown, _) in choices {
+        let wide = (text(shown, theme::TEXT).size().x + 18.0).max(34.0);
+        places.push(Rect::from_min_size(pos2(width, 3.0), vec2(wide, HEIGHT)));
+        width += wide;
+    }
+    let (area, _) = ui.allocate_exact_size(vec2(width + 3.0, HEIGHT + 6.0), Sense::hover());
     painter.rect_filled(area, 8.0, theme::CANVAS);
     let line = Stroke::new(1.0, theme::LINE);
     painter.rect_stroke(area, 8.0, line, StrokeKind::Inside);
-    let place = |i: f32| Rect::from_min_size(area.min + vec2(3.0 + i * SIDE.x, 3.0), SIDE);
     // The highlight slides from one to the other.
-    let id = ui.id().with(("unit", what_for));
-    let slide = ui.ctx().animate_bool(id, *unit == Unit::Celsius);
-    painter.rect_filled(place(slide), 6.0, theme::RAISED);
-    for (i, choice) in units.into_iter().enumerate() {
-        let area = place(i as f32);
+    let id = ui.id().with(("segments", id));
+    let slide = |side: &str, to: f32| {
+        let time = ui.style().animation_time;
+        ui.ctx().animate_value_with_time(id.with(side), to, time)
+    };
+    let highlight = places[*chosen];
+    let sides = slide("left", highlight.left())..=slide("right", highlight.right());
+    let highlight = Rect::from_x_y_ranges(sides, highlight.y_range());
+    let corner = area.min.to_vec2();
+    painter.rect_filled(highlight.translate(corner), 6.0, theme::RAISED);
+    for (i, ((shown, name), place)) in choices.iter().zip(places).enumerate() {
+        let area = place.translate(corner);
         let response = ui.interact(area, id.with(i), Sense::click());
-        let is_chosen = *unit == choice;
-        let symbol = choice.symbol();
-        response.widget_info(|| {
-            let name = format!("{what_for} {symbol}");
-            WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name)
-        });
+        let is_chosen = *chosen == i;
+        response
+            .widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, *name));
         if response.clicked() {
-            *unit = choice;
+            *chosen = i;
         }
         let colour = if is_chosen {
             theme::TEXT
@@ -146,10 +166,32 @@ pub fn unit_switch(ui: &mut Ui, unit: &mut Unit, what_for: &str) {
         } else {
             theme::FAINT
         };
-        let font = theme::bold(13.0);
-        painter.text(area.center(), Align2::CENTER_CENTER, symbol, font, colour);
+        let text = text(shown, colour);
+        painter.galley(area.center() - text.size() / 2.0, text, colour);
         draw_focus(ui, &response, area, 6.0);
     }
+}
+
+/// Turns something on or off.
+pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) {
+    let (area, response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, name));
+    let slide = ui.ctx().animate_bool(response.id, *on);
+    let painter = ui.painter();
+    let round = area.height() / 2.0;
+    let off = if response.hovered() {
+        theme::FAINT
+    } else {
+        theme::LINE
+    };
+    painter.rect_filled(area, round, off.lerp_to_gamma(theme::ACCENT, slide));
+    let across = area.left() + round + slide * (area.width() - 2.0 * round);
+    let knob = theme::SOFT.lerp_to_gamma(theme::ON_ACCENT, slide);
+    painter.circle_filled(pos2(across, area.center().y), round - 4.0, knob);
+    draw_focus(ui, &response, area, round);
 }
 
 /// A titled group. `corner` goes to the right of the title.

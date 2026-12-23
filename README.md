@@ -19,7 +19,9 @@ into your Mac or Windows 11 PC and take one. It also opens
 - **Camera.** Take photos that hold the measured temperature of every pixel.
 - **Export.** Save the marked-up photo and a table for Excel or Numbers.
 
-Everything happens on your computer or phone. The app never goes online.
+Everything happens on your computer or phone, and your photos and readings stay there.
+The app only goes online to [look for updates](#settings-and-updates), and only if you
+want it to.
 
 ## Install it
 
@@ -48,7 +50,7 @@ Drop a photo on the window, choose **Open photo**, or copy a photo and choose
 | Compare spots | Shift-click a second spot, and more to compare every pair. |
 | Search an area | Drag across it to draw a box. Drag the box to move it, or a corner to resize it. |
 | Remove something | Choose the cross beside it. Delete removes the last spot. |
-| Change the unit | Choose **°F** or **°C** at the top. |
+| Change the unit | Choose **°F** or **°C** at the top, or in the settings for every photo. |
 
 **Printed on the photo** shows the temperatures the app read from the photo. If one
 is wrong or missing, type the right number.
@@ -83,6 +85,16 @@ temperatures.
 If the app is not allowed to use the camera, switch it on in **System Settings >
 Privacy & Security > Camera** on a Mac, or **Settings > Privacy & security > Camera**
 on Windows.
+
+### Settings and updates
+
+The gear at the top opens the settings. There you can choose °F or °C for every photo.
+
+**Check for updates** tells you if there is a newer version and what changed. You then
+get it from the download page yourself. The app can also check each time it opens, but
+only if you switch that on. Either way it asks GitHub which version is the latest. Like
+any website, GitHub sees your internet address. The app sends nothing about you or your
+photos.
 
 ### Which phone photos work
 

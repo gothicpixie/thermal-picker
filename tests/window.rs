@@ -3,18 +3,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::epaint::MarginF32;
 use eframe::egui::{
-    DroppedFile, Event, Key, Modifiers, PointerButton, Pos2, SafeAreaInsets, TouchDeviceId,
-    TouchId, TouchPhase, Vec2, vec2,
+    DroppedFile, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, SafeAreaInsets,
+    TouchDeviceId, TouchId, TouchPhase, Vec2, vec2,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use thermal_picker::app::{App, Outside};
 use thermal_picker::camera::{CameraError, Driver, Offer};
 use thermal_picker::temperatures::Size;
+use thermal_picker::update::{self, UpdateError};
 
 fn photo(name: &str) -> PathBuf {
     let path = format!("{}/tests/photos/{name}.jpg", env!("CARGO_MANIFEST_DIR"));
@@ -35,11 +37,16 @@ fn window() -> Harness<'static, App> {
 }
 
 fn window_in(folder: &Path, camera: Driver) -> Harness<'static, App> {
+    window_with(folder, camera, Arc::new(|| panic!("nobody asked")))
+}
+
+fn window_with(folder: &Path, camera: Driver, updates: update::Fetch) -> Harness<'static, App> {
     let outside = Outside {
         is_phone: false,
         camera: Some(camera),
         photos: folder.join("photos"),
         work: folder.join("work"),
+        updates: Some(updates),
     };
     Harness::builder()
         .with_size(vec2(1240.0, 780.0))
@@ -54,6 +61,7 @@ fn phone(size: Vec2, covered: MarginF32) -> Harness<'static, App> {
         camera: None,
         photos: folder.join("photos"),
         work: folder.join("work"),
+        updates: None,
     };
     let mut phone = Harness::builder()
         .with_size(size)
@@ -1266,4 +1274,171 @@ fn a_finger_sets_the_brightness_and_still_scrolls() {
     swipe(&mut phone, near, vec2(100.0, 3.0));
     let after = black_and_white(&phone, "°F");
     assert!(after[0] != before[0] && after[1] == before[1]);
+}
+
+#[test]
+fn the_unit_can_be_the_same_for_every_photo() {
+    let folder = folder();
+    let no_camera = || -> Driver { Arc::new(|_| Err(CameraError::NotFound)) };
+    let mut window = window_in(&folder, no_camera());
+    drop_file(&mut window, &photo("room"));
+    click_cell(&mut window, 149.0, 53.0);
+    window.get_by_label("79.1 °F");
+
+    click_button(&mut window, "Settings");
+    assert!(window.query_by_label("Photo").is_none());
+    // Keys do nothing to a photo that is out of sight.
+    window.key_press(Key::Delete);
+    window.run();
+    window.get_by_label("Always use °C").click();
+    window.run();
+    click_button(&mut window, "Done");
+    window.run();
+    window.get_by_label("26.2 °C");
+
+    // For this photo only.
+    window.get_by_label("Show in °F").click();
+    window.run();
+    window.get_by_label("79.1 °F");
+    drop_file(&mut window, &photo("room"));
+    window.get_by_label("26.2 °C");
+
+    let mut window = window_in(&folder, no_camera());
+    drop_file(&mut window, &photo("room"));
+    window.get_by_label("26.2 °C");
+    window.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    window.run();
+    window.get_by_label("Automatic unit").click();
+    window.run();
+    window.key_press(Key::Escape);
+    window.run();
+    // Opening a photo closes the settings too.
+    click_button(&mut window, "Settings");
+    drop_file(&mut window, &photo("room"));
+    window.get_by_label("79.1 °F");
+}
+
+type Answer = Result<Vec<u8>, UpdateError>;
+
+/// Stands in for GitHub. It answers once per message sent to it, and counts how often
+/// it was asked.
+fn github() -> (update::Fetch, mpsc::Sender<Answer>, Arc<AtomicUsize>) {
+    let (send, answers) = mpsc::channel();
+    let (answers, asked) = (
+        std::sync::Mutex::new(answers),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let count = asked.clone();
+    let fetch = Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        answers.lock().unwrap().recv().unwrap()
+    });
+    (fetch, send, asked)
+}
+
+fn release(version: &str) -> Answer {
+    let text = format!(
+        r#"{{ "tag_name": "v{version}", "body": "New.\n\n- Reads **minds**.\n\nGet the file." }}"#
+    );
+    Ok(text.into())
+}
+
+#[test]
+fn updates_are_looked_for_when_someone_asks() {
+    let camera: Driver = Arc::new(|_| Err(CameraError::NotFound));
+    let (fetch, github, asked) = github();
+    let mut window = window_with(&folder(), camera, fetch);
+    drop_file(&mut window, &photo("room"));
+    click_button(&mut window, "Settings");
+    window.run();
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+
+    click_button(&mut window, "Check for updates");
+    window.get_by_label_contains("Asking GitHub");
+    // Asking again before the answer is there changes nothing.
+    click_button(&mut window, "Check for updates");
+    github.send(release(env!("CARGO_PKG_VERSION"))).unwrap();
+    wait_for(&mut window, "You have the latest version.");
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+    for (answer, text) in [
+        (Err(UpdateError::Offline), "Check your internet connection"),
+        (Ok(b"<html>".to_vec()), "did not say which version"),
+        (release("0.0.1"), "You have the latest version."),
+        (release("99.0.0"), "Version 99.0.0 is available."),
+    ] {
+        click_button(&mut window, "Check for updates");
+        github.send(answer).unwrap();
+        wait_for(&mut window, text);
+        window.get_by_role_and_label(Role::Button, "Check for updates");
+    }
+    window.get_by_label("Reads minds.");
+    assert!(window.query_by_label_contains("Get the file").is_none());
+
+    window
+        .get_by_role_and_label(Role::Button, "Open download page")
+        .click();
+    window.step();
+    let opened = |command: &OutputCommand| match command {
+        OutputCommand::OpenUrl(open) => open.url == update::PAGE,
+        _ => false,
+    };
+    let commands = &window.output().platform_output.commands;
+    assert!(commands.iter().any(opened), "{commands:?}");
+}
+
+#[test]
+fn updates_are_looked_for_at_the_start_only_if_that_is_switched_on() {
+    let folder = folder();
+    let open = || {
+        let camera: Driver = Arc::new(|_| Err(CameraError::NotFound));
+        let (fetch, github, asked) = github();
+        (window_with(&folder, camera, fetch), github, asked)
+    };
+    let name = "Check each time the app opens";
+    let flip = |window: &mut Harness<App>| {
+        click_button(window, "Settings");
+        window.get_by_role_and_label(Role::CheckBox, name).click();
+        window.run();
+        click_button(window, "Done");
+    };
+    let (mut window, _github, asked) = open();
+    flip(&mut window);
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+
+    let (mut window, github, _) = open();
+    github.send(release("99.0.0")).unwrap();
+    wait_for(&mut window, "Version 99.0.0 is available.");
+    window.run();
+    click_button(&mut window, "See what's new");
+    window.get_by_label("Reads minds.");
+    // The message is gone: the page says the same.
+    let says = window.query_all_by_label_contains("Version 99.0.0 is available.");
+    assert_eq!(says.count(), 1);
+
+    // Nobody asked for this, so nobody hears that it did not work.
+    let (mut window, github, asked) = open();
+    github.send(Err(UpdateError::Offline)).unwrap();
+    while asked.load(Ordering::Relaxed) == 0 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    window.run();
+    assert!(window.query_by_label("Close message").is_none());
+
+    flip(&mut window);
+    let (mut window, _github, asked) = open();
+    window.run();
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_phone_has_settings_but_no_updates() {
+    let mut phone = phone(vec2(393.0, 852.0), MarginF32::ZERO);
+    click_button(&mut phone, "Settings");
+    phone.run();
+    phone.get_by_label("Always use °C");
+    phone.get_by_label(&format!("Thermal Picker {}", env!("CARGO_PKG_VERSION")));
+    assert!(phone.query_by_label_contains("update").is_none());
+    assert!(phone.query_by_label_contains("GitHub").is_none());
 }

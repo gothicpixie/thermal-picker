@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -98,12 +98,18 @@ impl Store {
                 _ => Ok(()),
             };
         }
-        fs::create_dir_all(&self.folder)?;
-        // Never leaves half a file behind.
-        let unfinished = file.with_extension("new");
-        fs::write(&unfinished, serde_json::to_vec_pretty(work)?)?;
-        fs::rename(unfinished, file)
+        write(&file, &serde_json::to_vec_pretty(work)?)
     }
+}
+
+/// Writes a file in one of the app's own folders. Never leaves half of it behind.
+pub fn write(file: &Path, text: &[u8]) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let unfinished = file.with_extension("new");
+    fs::write(&unfinished, text)?;
+    fs::rename(unfinished, file)
 }
 
 /// Names a photo after its pixels (64-bit FNV-1a).
