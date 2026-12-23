@@ -11,6 +11,7 @@ the tests compare two separate answers.
 import io
 import json
 import struct
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -112,10 +113,56 @@ def irg(celsius):
     return head.ljust(126, b"\0") + b"\xac\xca" + grey(celsius) + sixteenths + picture
 
 
+def fluke(celsius):
+    """A ZIP archive with a few small files. All but the sensor's numbers are protocol buffers."""
+    def fields(**values):
+        out = b""
+        for name, value in values.items():
+            tag = int(name[1:])
+            if isinstance(value, float):
+                out += varint(tag << 3 | 5) + struct.pack("<f", value)
+            elif isinstance(value, int):
+                out += varint(tag << 3) + varint(value)
+            else:
+                out += varint(tag << 3 | 2) + varint(len(value)) + value
+        return out
+
+    def varint(number):
+        rest = number >> 7
+        return bytes([number & 127 | (rest > 0) << 7]) + (varint(rest) if rest else b"")
+
+    emissivity, background = 0.9, 18.0
+    heat = emissivity * (celsius + KELVIN) ** 4 + (1 - emissivity) * (background + KELVIN) ** 4
+    seen = heat**0.25 - KELVIN
+    # Each part of the range has a curve of its own. They meet at 30 °C.
+    curves = [(-30.0, 30.0, 3000.0, 50.0, 0.05), (30.0, 150.0, 2727.0, 60.0, 0.02)]
+    raw = np.zeros_like(seen)
+    parts = b""
+    for low, high, c, b, a in curves:
+        raw = np.where((low <= seen) & (seen < high), a * seen**2 + b * seen + c, raw)
+        parts += fields(_9=fields(_1=low, _2=high, _3=c, _4=b, _5=a))
+    raw = raw.round().astype("<u2")
+
+    files = {
+        "CameraInfo.gpbenc": fields(_22=b"Fluke Thermography", _23=b"1", _24=b"2"),
+        "CalibrationData.gpbenc": fields(_1=20261223, _3=fields(_3=-20.0, _4=150.0) + parts),
+        "Images/Main/IRImageInfo.gpbenc": fields(
+            _4=W * 2, _5=(H + 1) * 2, _10=emissivity, _11=background, _12=1.0),
+        "Images/Main/IR.data": bytes(W * 2) + raw.tobytes(),
+        "Images/Main/01200120.jpg": jpeg(celsius, 3),
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, file in files.items():
+            archive.writestr(zipfile.ZipInfo(name), file, zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
 def main():
     FOLDER.mkdir(parents=True, exist_ok=True)
     celsius = scene()
-    for name, make in [("flir.jpg", flir), ("hti.jpg", hti), ("infiray.irg", irg)]:
+    makers = {"flir.jpg": flir, "hti.jpg": hti, "infiray.irg": irg, "fluke.is2": fluke}
+    for name, make in makers.items():
         (FOLDER / name).write_bytes(make(celsius))
     places = [(x, y) for x in range(5, W, 10) for y in range(4, H, 9)] + [(25, 30), (70, 45)]
     truth = [[x, y, round(float(celsius[y, x]), 3)] for x, y in places]

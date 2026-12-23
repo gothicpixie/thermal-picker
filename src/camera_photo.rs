@@ -32,7 +32,7 @@ pub struct Measured {
 /// The size of the saved picture. It is larger than what the camera sees, or it
 /// would be tiny in other programs.
 pub fn picture_size(size: Size) -> (u32, u32) {
-    let times = 1280usize.div_ceil(size.columns);
+    let times = 1280usize.div_ceil(size.columns.max(size.rows));
     ((size.columns * times) as u32, (size.rows * times) as u32)
 }
 

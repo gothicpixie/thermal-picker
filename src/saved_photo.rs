@@ -1,19 +1,25 @@
 //! Photos that handheld cameras save together with the temperature of every
 //! pixel: those of FLIR, Fluke, InfiRay and HTi.
 
+use std::io::{self, Cursor, Read};
 use std::panic;
 
 use image::RgbImage;
 use libblackbody::{PngThermogram, Thermogram, ThermogramTrait, TiffThermogram};
 
+use zip::ZipArchive;
+use zip::result::ZipResult;
+
 use crate::camera::white_hot;
-use crate::camera_photo::{enlarged, picture_size};
+use crate::camera_photo::enlarged;
 use crate::temperatures::{POSSIBLE, Size};
 
 /// No camera sees less than this in either direction.
 const SMALLEST: usize = 16;
-/// Graphics cards have a limit.
-const LARGEST: u32 = 2560;
+/// Or more than this. Graphics cards have a limit.
+const LARGEST: usize = 2560;
+/// In bytes. Fluke's files unpack to a small part of this.
+const LARGEST_UNPACKED: u64 = 64 << 20;
 const KELVIN: f32 = 273.15;
 
 pub struct SavedPhoto {
@@ -29,21 +35,23 @@ pub struct SavedPhoto {
 impl SavedPhoto {
     /// `None` if this is any other file, or damaged.
     pub fn read(file: &[u8]) -> Option<Self> {
+        // The decoder panics on some damaged files.
+        panic::catch_unwind(|| Self::decode(file)).ok()?
+    }
+
+    fn decode(file: &[u8]) -> Option<Self> {
         // The decoder would take the grey of any such picture for degrees.
         if PngThermogram::matches_magic(file) || TiffThermogram::matches_magic(file) {
             return None;
         }
-        // It panics on some damaged files.
-        let decoded = panic::catch_unwind(|| Thermogram::from_bytes(file));
-        let photo = decoded.ok()?.ok()?;
+        if file.starts_with(b"PK") && !unpacks_to_little(file).ok()? {
+            return None;
+        }
+        let photo = Thermogram::from_bytes(file).ok()?;
 
         let kelvin = photo.thermal();
         let size = Size::new(kelvin.width(), kelvin.height());
-        if size.columns.min(size.rows) < SMALLEST {
-            return None;
-        }
-        let (width, height) = picture_size(size);
-        if width.max(height) > LARGEST {
+        if size.columns.min(size.rows) < SMALLEST || size.columns.max(size.rows) > LARGEST {
             return None;
         }
         let celsius = kelvin.pixels().map(|t| t.value - KELVIN);
@@ -69,6 +77,27 @@ impl SavedPhoto {
         let celsius: Vec<f32> = celsius.map(|t| t.unwrap_or(f32::NAN)).collect();
         enlarged(white_hot(&celsius), self.size).to_rgb8()
     }
+}
+
+/// Fluke's files are ZIP archives. A small one can unpack to more than there is
+/// memory for, and the decoder does not check.
+fn unpacks_to_little(file: &[u8]) -> ZipResult<bool> {
+    let mut archive = ZipArchive::new(Cursor::new(file))?;
+    let mut left = LARGEST_UNPACKED;
+    for i in 0..archive.len() {
+        let packed = archive.by_index(i)?;
+        // What it says and what is in it can differ. The decoder makes room for
+        // the first before it unpacks the second.
+        if packed.size() > left {
+            return Ok(false);
+        }
+        let size = io::copy(&mut packed.take(left + 1), &mut io::sink())?;
+        let Some(rest) = left.checked_sub(size) else {
+            return Ok(false);
+        };
+        left = rest;
+    }
+    Ok(true)
 }
 
 /// "FLIR Systems AB" and "FLIR E5" is just a "FLIR E5".

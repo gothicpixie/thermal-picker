@@ -82,8 +82,11 @@ PNG and TIFF files are left out: the library takes any grey in them for temperat
 
 The tests use files made by
 [`tools/make_saved_photos.py`](../tools/make_saved_photos.py), which does not use the
-library. All temperatures were within 0.06 °C. No real photo has been tried, and
-nothing at all from Fluke.
+library. All temperatures were within 0.06 °C. No real photo has been tried. Fluke has
+used three kinds of IS2 file; the one for the tests is like those of a Ti400.
+
+Damaged files, and small ones that unpack to more than there is memory for, are turned
+away. One case is left: a FLIR file made on purpose to claim a huge size.
 
 ## Cameras the app does not know
 

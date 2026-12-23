@@ -97,8 +97,8 @@ Open the original file. Editing it, or sending it through a messaging app, usual
 removes the temperatures. The app shows its own white hot picture of them, whatever
 colours the camera used.
 
-This was only tried with files made for testing, and not at all for Fluke. If yours
-does not open or looks wrong, please [tell
+This was only tried with files made for testing, not with real photos. If yours does
+not open or looks wrong, please [tell
 us](https://github.com/gothicpixie/thermal-picker/issues/new/choose).
 
 ## Can I trust the numbers?

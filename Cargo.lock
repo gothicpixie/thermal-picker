@@ -4049,6 +4049,7 @@ dependencies = [
  "windows",
  "winresource",
  "xz2",
+ "zip",
 ]
 
 [[package]]
