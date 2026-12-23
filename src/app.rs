@@ -9,7 +9,8 @@ use eframe::egui::{
 use image::DynamicImage;
 
 use crate::photo::{COLUMNS, HEIGHT, Photo, ROWS, WIDTH};
-use crate::thermal::{Gradient, Pixel, Selection, Temperatures, ThermalPhoto, Unit};
+use crate::temperatures::{Gradient, Limit, Pixel, Reading, Selection, Temperatures, Unit};
+use crate::thermal::{End, ThermalPhoto, Trust};
 use crate::view::{self, View};
 
 const GREEN: Color32 = Color32::from_rgb(40, 180, 80);
@@ -32,6 +33,8 @@ struct OpenPhoto {
     centre: String,
     hottest: String,
     printed_unit: Unit,
+    /// Worked out from the numbers above, unless those make no sense yet.
+    temperatures: Option<(Temperatures, Trust)>,
     spots: Vec<Spot>,
     /// Numbers of the selected spots, the last one clicked at the end.
     selected: Vec<usize>,
@@ -206,6 +209,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_input(ui.ctx());
+        if let Some(photo) = &mut self.photo {
+            photo.update_temperatures();
+        }
         let margin = |panel: egui::Frame| panel.inner_margin(12.0);
         let side = margin(egui::Frame::side_top_panel(ui.style()));
         egui::Panel::top("bar")
@@ -215,7 +221,7 @@ impl eframe::App for App {
         let unit = &mut self.unit;
         if let Some(photo) = &mut self.photo {
             egui::Panel::right("readings")
-                .exact_size(320.0)
+                .exact_size(345.0)
                 .resizable(false)
                 .frame(side)
                 .show(ui, |ui| {
@@ -265,11 +271,26 @@ impl OpenPhoto {
             hottest: text(thermal.hottest.printed),
             printed_unit: thermal.unit,
             thermal,
+            temperatures: None,
             spots: Vec::new(),
             selected: Vec::new(),
             boxes: Vec::new(),
             drag: None,
         }
+    }
+
+    /// Call after any of the printed numbers may have changed.
+    fn update_temperatures(&mut self) {
+        let numbers = number(&self.coldest).zip(number(&self.hottest));
+        self.temperatures = numbers.and_then(|(coldest, hottest)| {
+            let centre = number(&self.centre);
+            self.thermal
+                .temperatures(self.printed_unit, coldest, hottest, centre)
+        });
+    }
+
+    fn temperatures(&self) -> Option<&Temperatures> {
+        self.temperatures.as_ref().map(|(found, _)| found)
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -365,32 +386,17 @@ impl OpenPhoto {
             .collect()
     }
 
-    /// `None` if either spot is covered. In `unit`.
     fn gradient(&self, a: Spot, b: Spot, unit: Unit) -> Option<Gradient> {
-        let found = self
-            .temperatures()?
-            .gradient((a.column, a.row), (b.column, b.row))?;
-        Some(Gradient {
-            difference: self.printed_unit.convert_difference(found.difference, unit),
-            ..found
-        })
-    }
-
-    /// In the printed unit. `None` if the printed numbers make no sense yet.
-    fn temperatures(&self) -> Option<Temperatures<'_>> {
-        let (coldest, hottest) = (number(&self.coldest)?, number(&self.hottest)?);
-        self.thermal
-            .temperatures(coldest, hottest, number(&self.centre))
+        self.temperatures()?
+            .gradient((a.column, a.row), (b.column, b.row), unit)
     }
 
     fn reading(&self, column: usize, row: usize, unit: Unit) -> String {
         let Some(temperatures) = self.temperatures() else {
             return "?".into();
         };
-        match temperatures.at(column, row) {
-            Some(t) => show(self.printed_unit.convert(t, unit), unit),
-            None => "covered".into(),
-        }
+        let reading = temperatures.at(column, row, unit);
+        reading.map_or("covered".into(), |reading| show(reading, unit))
     }
 
     fn start_drag(&self, view: View, at: Pos2) -> Drag {
@@ -475,9 +481,10 @@ impl OpenPhoto {
         shown: NamedBox,
         unit: Unit,
     ) -> Vec<Rect> {
-        view::draw_outline(painter, view.selection_area(shown.area), &shown.name());
-        let extremes = self.temperatures().and_then(|t| t.extremes(shown.area));
-        let Some(found) = extremes else {
+        let outline = view.selection_area(shown.area);
+        view::draw_outline(painter, outline, &shown.name());
+        let summary = self.temperatures();
+        let Some(found) = summary.and_then(|t| t.summary(shown.area, unit)) else {
             return Vec::new();
         };
         let middle = |pixel: Pixel| view.cell_area(pixel.column, pixel.row).center();
@@ -491,11 +498,13 @@ impl OpenPhoto {
         let draw = |(what, pixel, at, colour, lean): (&str, Pixel, Pos2, Color32, f32)| {
             painter.circle_filled(at, 5.5, Color32::BLACK);
             painter.circle_filled(at, 4.0, colour);
-            let temperature = self.printed_unit.convert(pixel.temperature, unit);
-            let text = format!("{} {what} {}", shown.name(), show(temperature, unit));
+            let text = format!("{} {what} {}", shown.name(), show(pixel.reading, unit));
             view::draw_tag(painter, at, lean, &text, colour)
         };
-        tags.into_iter().map(draw).collect()
+        let mut places: Vec<Rect> = tags.into_iter().map(draw).collect();
+        let text = format!("{} average {}", shown.name(), show(found.average, unit));
+        places.extend(view::draw_average_tag(painter, outline, &text, &places));
+        places
     }
 
     /// `taken` is where other tags are.
@@ -517,10 +526,11 @@ impl OpenPhoto {
         for (a, b) in pairs {
             let text = match self.gradient(a, b, unit) {
                 Some(found) => {
-                    let difference = show(found.difference.abs(), unit);
+                    let (symbol, least) = (unit.symbol(), at_least(found));
                     let per_pixel = found.per_pixel();
-                    let per_pixel = per_pixel.map(|t| format!(" · {t:.2} {}/px", unit.symbol()));
-                    format!("Δ {difference}{}", per_pixel.unwrap_or_default())
+                    let per_pixel = per_pixel.map(|t| format!(" · {t:.2} {symbol}/px"));
+                    let per_pixel = per_pixel.unwrap_or_default();
+                    format!("Δ {least}{:.1} {symbol}{per_pixel}", found.difference.abs())
                 }
                 None => "no reading".into(),
             };
@@ -696,14 +706,15 @@ impl OpenPhoto {
             for (a, b) in pairs {
                 ui.strong(format!("{} to {}", a.number, b.number));
                 if let Some(found) = self.gradient(a, b, unit) {
-                    let symbol = unit.symbol();
-                    let change = format!("{:+.1} {symbol}", found.difference);
+                    let (symbol, least) = (unit.symbol(), at_least(found));
+                    let change = format!("{least}{:+.1} {symbol}", found.difference);
                     ui.label(RichText::new(change).size(17.0).strong());
                     let per_pixel = found.per_pixel();
-                    ui.label(per_pixel.map_or("–".into(), |t| format!("{t:.2} {symbol}/px")));
+                    let per_pixel = per_pixel.map(|t| format!("{least}{t:.2} {symbol}/px"));
+                    ui.label(per_pixel.unwrap_or("–".into()));
                     ui.label(format!("{:.0} px", found.distance));
                 } else {
-                    ui.label("covered");
+                    ui.label("no reading");
                 }
                 ui.end_row();
             }
@@ -714,43 +725,40 @@ impl OpenPhoto {
         ui.strong("Boxes");
         if self.boxes.is_empty() {
             ui.label(
-                "Drag across the photo to draw a box and find its highest and lowest \
+                "Drag across the photo to draw a box and find its highest, lowest and average \
                  temperature. Draw more to compare them.",
             );
             return;
         }
-        let temperatures = self.temperatures();
         let (mut removed, mut hidden) = (None, false);
-        egui::Grid::new("boxes")
-            .num_columns(5)
-            .striped(true)
-            .show(ui, |ui| {
-                for title in ["", "Highest", "Lowest", "Size", ""] {
-                    ui.label(title);
+        let table = egui::Grid::new("boxes").num_columns(5).striped(true);
+        table.spacing(vec2(7.0, 7.0)).show(ui, |ui| {
+            for title in ["", "Highest", "Lowest", "Average", ""] {
+                ui.label(title);
+            }
+            ui.end_row();
+            for shown in &self.boxes {
+                let (name, area) = (shown.name(), shown.area);
+                let (width, height) = (area.right - area.left + 1, area.bottom - area.top + 1);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.strong(&name);
+                    let size = RichText::new(format!("{width}×{height}")).small();
+                    ui.add(egui::Label::new(size).extend());
+                });
+                let found = self.temperatures().and_then(|t| t.summary(area, unit));
+                let readings = found.map(|f| [f.highest.reading, f.lowest.reading, f.average]);
+                for reading in readings.map_or([None; 3], |found| found.map(Some)) {
+                    let text = reading.map_or("?".into(), |reading| show(reading, unit));
+                    ui.label(RichText::new(text).size(15.5).strong());
+                }
+                if remove_button(ui, &format!("Remove box {name}")) {
+                    removed = Some(shown.id);
                 }
                 ui.end_row();
-                for shown in &self.boxes {
-                    let (name, area) = (shown.name(), shown.area);
-                    ui.strong(&name);
-                    let found = temperatures.as_ref().and_then(|t| t.extremes(area));
-                    for pixel in [found.map(|f| f.highest), found.map(|f| f.lowest)] {
-                        let text = pixel.map_or("?".into(), |pixel| {
-                            show(self.printed_unit.convert(pixel.temperature, unit), unit)
-                        });
-                        ui.label(RichText::new(text).size(17.0).strong());
-                    }
-                    let (width, height) = (area.right - area.left + 1, area.bottom - area.top + 1);
-                    ui.label(format!("{width}×{height}"));
-                    if remove_button(ui, &format!("Remove box {name}")) {
-                        removed = Some(shown.id);
-                    }
-                    ui.end_row();
-                    hidden |= temperatures.as_ref().is_some_and(|t| {
-                        let mut pixels = area.pixels();
-                        pixels.any(|(column, row)| t.at(column, row).is_none())
-                    });
-                }
-            });
+                hidden |= found.is_some_and(|found| found.covered > 0);
+            }
+        });
         if hidden {
             ui.label("Pixels hidden by a mark or number are left out.");
         }
@@ -775,28 +783,50 @@ impl OpenPhoto {
         if number(&self.hottest) <= number(&self.coldest) {
             return Err("The hottest temperature must be above the coldest.".into());
         }
-        let estimate = self.thermal.centre.and_then(|centre| {
-            let scale = self
-                .thermal
-                .scale(number(&self.coldest)?, number(&self.hottest)?)?;
-            Some(scale.temperature(centre.brightness))
-        });
-        let (Some(printed), Some(estimate)) = (number(&self.centre), estimate) else {
-            return Err("Without the centre temperature, the readings cannot be checked.".into());
-        };
-        let compared = format!(
-            "The centre is printed as {} and works out to {}.",
-            show(printed, unit),
-            show(estimate, unit)
-        );
-        let allowed = if unit == Unit::Celsius { 1.1 } else { 2.0 };
-        if (printed - estimate).abs() <= allowed {
-            Ok(format!("Check passed. {compared}"))
+        let trust = self.temperatures.as_ref().map(|&(_, trust)| trust);
+        // Typing the centre temperature may be all that is needed.
+        let ask = self.thermal.centre.is_some() && number(&self.centre).is_none();
+        let ask = if ask {
+            " Type the centre temperature from the photo to improve this."
         } else {
-            Err(format!(
-                "{compared} Compare the numbers above with the photo. If they are right, \
-                 expect readings to be off by about this much."
-            ))
+            ""
+        };
+        let (what, wrong) = match trust {
+            Some(Trust::CentreSetsScale(end) | Trust::Clipped(end)) => match end {
+                End::Hottest => ("hottest", "high"),
+                End::Coldest => ("coldest", "low"),
+            },
+            _ => ("", ""),
+        };
+        match trust {
+            None | Some(Trust::NoCentre) => Err(format!(
+                "Without the centre temperature, the readings cannot be checked.{ask}"
+            )),
+            Some(Trust::CentreSetsScale(_)) => Err(format!(
+                "The {what} spot is beyond what the photo's brightness can show, so the readings \
+                 are based on the centre temperature instead. They cannot be checked and may be a \
+                 few degrees off."
+            )),
+            Some(Trust::Clipped(_)) => Err(format!(
+                "The {what} spot is beyond what the photo's brightness can show. Other readings \
+                 may be much too {wrong}, by 10 °F (6 °C) or more.{ask}"
+            )),
+            Some(Trust::Centre { printed, estimate }) => {
+                let [printed_text, estimate_text] =
+                    [printed, estimate].map(|t| show(Reading::exactly(t), unit));
+                let compared = format!(
+                    "The centre is printed as {printed_text} and works out to {estimate_text}."
+                );
+                let allowed = if unit == Unit::Celsius { 1.1 } else { 2.0 };
+                if (printed - estimate).abs() <= allowed {
+                    Ok(format!("Check passed. {compared}"))
+                } else {
+                    Err(format!(
+                        "{compared} Compare the numbers above with the photo. If they are right, \
+                         expect readings to be off by about this much."
+                    ))
+                }
+            }
         }
     }
 }
@@ -817,6 +847,15 @@ fn number(text: &str) -> Option<f32> {
     value.is_finite().then_some(value)
 }
 
-fn show(temperature: f32, unit: Unit) -> String {
-    format!("{temperature:.1} {}", unit.symbol())
+fn show(reading: Reading, unit: Unit) -> String {
+    let limit = match reading.limit {
+        Limit::None => "",
+        Limit::AtLeast => "≥ ",
+        Limit::AtMost => "≤ ",
+    };
+    format!("{limit}{:.1} {}", reading.temperature, unit.symbol())
+}
+
+fn at_least(gradient: Gradient) -> &'static str {
+    if gradient.at_least { "≥ " } else { "" }
 }

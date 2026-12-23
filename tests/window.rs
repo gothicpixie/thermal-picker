@@ -120,6 +120,7 @@ fn a_box_shows_its_highest_and_lowest_temperature() {
     // From truth.json: 75.92 to 80.086 °F.
     window.get_by_label("75.9 °F");
     window.get_by_label("80.1 °F");
+    window.get_by_label("77.9 °F"); // The average is 77.926.
     window.get_by_label_contains("Click anywhere on the photo"); // No spot was added.
 
     // Drag it from the inside onto the red mark: same size, new highest.
@@ -299,6 +300,23 @@ fn a_covered_pixel_gives_no_temperature_unless_it_is_printed() {
     window.get_by_label("covered");
     click_cell(&mut window, 110.0, 42.0);
     window.get_by_label("68.5 °F");
+}
+
+#[test]
+fn a_spot_too_hot_for_the_photo_is_explained() {
+    let mut window = window();
+    drop_file(&mut window, &photo("hotter_than_white"));
+    window.get_by_label_contains("based on the centre temperature instead");
+    assert!(window.query_by_label_contains("Check passed").is_none());
+    // Beside the red mark, on the white spot around it.
+    click_cell(&mut window, 194.0, 126.0);
+    window.get_by_label_contains("Spot 1:  ≥ ");
+    click_cell_with(&mut window, 20.0, 164.0, Modifiers::SHIFT);
+    window.get_by_label_contains("≥ -");
+
+    drop_file(&mut window, &photo("hotter_than_white_cold_centre"));
+    window.get_by_label_contains("Other readings may be much too high");
+    assert!(window.query_by_label_contains("Check passed").is_none());
 }
 
 #[test]

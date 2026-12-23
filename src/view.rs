@@ -1,12 +1,12 @@
 //! Where things go on the photo, and how they are drawn there.
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Painter, Pos2, Rect, Shape, Stroke,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke,
     StrokeKind, Vec2, vec2,
 };
 
 use crate::photo::{COLUMNS, ROWS};
-use crate::thermal::Selection;
+use crate::temperatures::Selection;
 
 pub const LIGHT_GREEN: Color32 = Color32::from_rgb(120, 235, 150);
 pub const LIGHT_RED: Color32 = Color32::from_rgb(255, 135, 125);
@@ -14,6 +14,8 @@ pub const YELLOW: Color32 = Color32::from_rgb(255, 210, 60);
 pub const BLUE: Color32 = Color32::from_rgb(90, 200, 255);
 /// How close to a spot or a box's corner, in points, the pointer grabs it.
 pub const REACH: f32 = 10.0;
+/// Between a tag's text and its edge.
+const PADDING: Vec2 = vec2(6.0, 3.0);
 
 /// Where the photo is on screen.
 #[derive(Clone, Copy)]
@@ -145,6 +147,29 @@ pub fn draw_line_tag(painter: &Painter, a: Pos2, b: Pos2, text: &str, taken: &mu
     taken.push(area);
 }
 
+/// A tag just below a box, or at its bottom if there is no room. Left out if it
+/// would cover another tag.
+pub fn draw_average_tag(
+    painter: &Painter,
+    outline: Rect,
+    text: &str,
+    taken: &[Rect],
+) -> Option<Rect> {
+    let photo = painter.clip_rect();
+    let text = painter.layout_no_wrap(text.into(), FontId::proportional(15.0), YELLOW);
+    let size = text.size() + PADDING * 2.0;
+    let left = (outline.center().x - size.x / 2.0).clamp(photo.left(), photo.right() - size.x);
+    let below = outline.bottom() + 7.0;
+    let places = [below, outline.bottom() - 7.0 - size.y].map(|top| Pos2::new(left, top));
+    let areas = places.map(|corner| Rect::from_min_size(corner, size));
+    let is_free = |area: &Rect| {
+        photo.contains_rect(*area) && !taken.iter().any(|other| other.intersects(*area))
+    };
+    let area = areas.into_iter().find(is_free)?;
+    draw_text(painter, area, text);
+    Some(area)
+}
+
 /// Text beside `at`, `lean` lower, kept inside the photo. Returns its place.
 pub fn draw_tag(painter: &Painter, at: Pos2, lean: f32, text: &str, colour: Color32) -> Rect {
     text_box(painter, text, colour, |size| {
@@ -166,10 +191,14 @@ fn text_box(
     place: impl FnOnce(Vec2) -> Pos2,
 ) -> Rect {
     let text = painter.layout_no_wrap(text.into(), FontId::proportional(15.0), colour);
-    let size = text.size() + vec2(12.0, 6.0);
+    let size = text.size() + PADDING * 2.0;
     let area = Rect::from_min_size(place(size), size);
+    draw_text(painter, area, text);
+    area
+}
+
+fn draw_text(painter: &Painter, area: Rect, text: std::sync::Arc<Galley>) {
     let shade = Color32::from_black_alpha(200);
     painter.rect_filled(area, CornerRadius::same(4), shade);
-    painter.galley(area.min + vec2(6.0, 3.0), text, colour);
-    area
+    painter.galley(area.min + PADDING, text, Color32::WHITE);
 }

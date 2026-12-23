@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use thermal_picker::photo::{Photo, PhotoError};
-use thermal_picker::thermal::{Pixel, Selection, ThermalPhoto, Unit};
+use thermal_picker::temperatures::{Limit, Reading, Selection, Unit};
+use thermal_picker::thermal::{End, ThermalPhoto, Trust};
 
 fn root(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -62,53 +63,72 @@ fn drawn_photos_read_correctly() {
         }
 
         let (cold, hot) = (number("cold"), number("hot"));
-        let scale = read.scale(cold, hot).unwrap();
+        let (found, trust) = read
+            .temperatures(unit, cold, hot, Some(number("centre")))
+            .unwrap();
+        let as_expected = match name {
+            // The centre is almost as cold as the coldest spot, so it cannot
+            // fix the scale either. The app must say so.
+            "hotter_than_white_cold_centre" => {
+                assert_eq!(trust, Trust::Clipped(End::Hottest));
+                continue;
+            }
+            "hotter_than_white" => trust == Trust::CentreSetsScale(End::Hottest),
+            _ => matches!(trust, Trust::Centre { .. }),
+        };
+        if !as_expected {
+            wrong.push(format!("{name}: unexpected {trust:?}"));
+        }
+
+        // How far off, as a share of the photo's range. A limit is only wrong
+        // if the truth lies on the other side of it.
+        let off = |got: Reading, truth: &serde_json::Value| {
+            let above = got.temperature - truth.as_f64().unwrap() as f32;
+            let off = match got.limit {
+                Limit::None => above.abs(),
+                Limit::AtLeast => above.max(0.0),
+                Limit::AtMost => (-above).max(0.0),
+            };
+            off / (hot - cold)
+        };
         let (mut worst, mut covered) = (0.0f32, 0);
         for probe in photo["probes"].as_array().unwrap() {
-            let at = |i: usize| probe[i].as_f64().unwrap();
-            match read.brightness(at(0) as usize, at(1) as usize) {
-                Some(b) => worst = worst.max((scale.temperature(b) - at(2) as f32).abs()),
+            let at = |i: usize| probe[i].as_u64().unwrap() as usize;
+            match found.at(at(0), at(1), unit) {
+                Some(reading) => worst = worst.max(off(reading, &probe[2])),
                 None => covered += 1,
             }
         }
-        let temperatures = read
-            .temperatures(cold, hot, Some(number("centre")))
-            .unwrap();
-        let mut worst_box = 0.0f32;
+        let (mut worst_box, mut worst_average) = (0.0f32, 0.0f32);
         for (i, truth) in photo["boxes"].as_array().unwrap().iter().enumerate() {
             let side = |i: usize| truth[i].as_u64().unwrap() as usize;
             let selection = Selection::between((side(0), side(1)), (side(2), side(3)));
-            let found = temperatures.extremes(selection).unwrap();
-            let off =
-                |got: Pixel, i: usize| (got.temperature - truth[i].as_f64().unwrap() as f32).abs();
-            worst_box = worst_box
-                .max(off(found.lowest, 4))
-                .max(off(found.highest, 5));
+            let summary = found.summary(selection, unit).unwrap();
+            let extremes = [(summary.lowest, 4), (summary.highest, 5)];
+            for (pixel, i) in extremes {
+                worst_box = worst_box.max(off(pixel.reading, &truth[i]));
+            }
+            // Covered pixels are left out, which can shift the average a bit.
+            worst_average = worst_average.max(off(summary.average, &truth[6]));
             if i == 0 {
                 // The whole photo: exactly what the app marked and printed.
-                let at = |pixel: Pixel| (pixel.column, pixel.row, pixel.temperature);
-                assert_eq!(
-                    at(found.lowest),
-                    (read.coldest.column, read.coldest.row, cold)
-                );
-                assert_eq!(
-                    at(found.highest),
-                    (read.hottest.column, read.hottest.row, hot)
-                );
+                let anchors = [(read.coldest, cold), (read.hottest, hot)];
+                for ((pixel, _), (anchor, printed)) in extremes.into_iter().zip(anchors) {
+                    assert_eq!((pixel.column, pixel.row), (anchor.column, anchor.row));
+                    assert_eq!(pixel.reading, Reading::exactly(printed));
+                }
             }
         }
-        let share_box = worst_box / (hot - cold) * 100.0;
-        println!("{name}: highest and lowest in a box off by {worst_box:.2} ({share_box:.1}%)");
-        if share_box > 3.0 {
-            wrong.push(format!("{name}: a box is {worst_box} off"));
-        }
-        let share = worst / (hot - cold) * 100.0;
         println!(
-            "{name}: worst error {worst:.2} ({share:.1}% of range), {covered} covered, {time:.0?}"
+            "{name}: off by {:.1}% of the range, {:.1}% for highest and lowest in a box, {:.1}% \
+             for averages; {covered} covered, {time:.0?}",
+            worst * 100.0,
+            worst_box * 100.0,
+            worst_average * 100.0
         );
-        if share > 2.0 || covered > 3 {
+        if worst > 0.02 || worst_box > 0.03 || worst_average > 0.02 || covered > 3 {
             wrong.push(format!(
-                "{name}: {worst} off at worst, {covered} probes covered"
+                "{name}: off by {worst}, {worst_box} and {worst_average}, {covered} covered"
             ));
         }
     }
@@ -132,10 +152,12 @@ fn real_photo_agrees_with_its_own_centre_label() {
     assert_eq!(read.hottest.printed, Some(89.7));
     let centre = read.centre.unwrap();
     assert_eq!(centre.printed, Some(85.1));
-    let estimate = read
-        .scale(68.5, 89.7)
-        .unwrap()
-        .temperature(centre.brightness);
+    let (_, trust) = read
+        .temperatures(Unit::Fahrenheit, 68.5, 89.7, Some(85.1))
+        .unwrap();
+    let Trust::Centre { estimate, .. } = trust else {
+        panic!("{trust:?}");
+    };
     println!("centre: printed 85.1, estimated {estimate:.2}");
     assert!((estimate - 85.1).abs() < 0.5, "{estimate}");
 }

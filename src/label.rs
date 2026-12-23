@@ -6,7 +6,7 @@
 
 use crate::marks::{HALF_WIDTH, Kind, Mark};
 use crate::photo::{HEIGHT, Photo, WIDTH};
-use crate::thermal::Unit;
+use crate::temperatures::Unit;
 
 const CELL_W: usize = 20;
 const CELL_H: usize = 40;

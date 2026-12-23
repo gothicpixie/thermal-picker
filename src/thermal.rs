@@ -1,41 +1,16 @@
-//! Turns a photo into a temperature for every sensor pixel.
+//! Turns a photo from the phone app into a temperature for every sensor pixel.
 //!
 //! In a white hot photo, brightness rises evenly with temperature. The coldest
 //! and hottest marks each give a brightness and its printed temperature, which
-//! fixes the scale. The centre mark is not used for that, so comparing its
-//! printed temperature with the scale's answer shows how well it worked.
+//! fixes the scale. Comparing the centre mark with it shows how well it worked.
+//!
+//! A small, very hot object breaks this: the camera shows it as pure white, no
+//! matter how much hotter it is. The centre mark then has to fix the scale.
 
 use crate::label::{self, Area};
 use crate::marks::{self, Kind, Mark};
 use crate::photo::{CELL, COLUMNS, HEIGHT, Photo, PhotoError, ROWS, WIDTH, colourfulness};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    Celsius,
-    Fahrenheit,
-}
-
-impl Unit {
-    pub fn convert(self, value: f32, to: Unit) -> f32 {
-        match (self, to) {
-            (Unit::Celsius, Unit::Fahrenheit) => value * 1.8 + 32.0,
-            (Unit::Fahrenheit, Unit::Celsius) => (value - 32.0) / 1.8,
-            _ => value,
-        }
-    }
-
-    /// For a difference between two temperatures, which has no zero offset.
-    pub fn convert_difference(self, difference: f32, to: Unit) -> f32 {
-        self.convert(difference, to) - self.convert(0.0, to)
-    }
-
-    pub fn symbol(self) -> &'static str {
-        match self {
-            Unit::Celsius => "°C",
-            Unit::Fahrenheit => "°F",
-        }
-    }
-}
+use crate::temperatures::{Limit, Reading, Temperatures, Unit};
 
 /// A marked pixel, with the temperature printed next to it if it was readable.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,190 +92,178 @@ impl ThermalPhoto {
         })
     }
 
-    /// `None` where a mark or label covers the picture.
-    pub fn brightness(&self, column: usize, row: usize) -> Option<f32> {
-        self.brightness[row * COLUMNS + column]
-    }
-
-    /// Fixes the scale. `None` unless `hot` is above `cold`.
-    pub fn scale(&self, cold: f32, hot: f32) -> Option<Scale> {
-        (hot > cold).then_some(Scale {
-            cold,
-            hot,
-            from: self.coldest.brightness,
-            to: self.hottest.brightness,
-        })
-    }
-
-    /// Temperatures of the whole photo, given the ones printed on it. `None`
-    /// unless `hottest` is above `coldest`.
+    /// Works out every pixel from the temperatures printed on the photo.
+    /// `None` unless `hottest` is above `coldest`.
     pub fn temperatures(
         &self,
+        unit: Unit,
         coldest: f32,
         hottest: f32,
         centre: Option<f32>,
-    ) -> Option<Temperatures<'_>> {
-        let marked = |anchor: Anchor, temperature: f32| Pixel {
-            column: anchor.column,
-            row: anchor.row,
-            temperature,
-        };
+    ) -> Option<(Temperatures, Trust)> {
+        if hottest <= coldest {
+            return None;
+        }
+        let cold = (self.coldest.brightness, coldest);
+        let hot = (self.hottest.brightness, hottest);
         // A centre outside the range must have been misread or mistyped.
-        let centre = centre.filter(|t| (coldest..=hottest).contains(t));
-        let marked_centre = self.centre.zip(centre).map(|(a, t)| marked(a, t));
-        let mut marks = vec![marked(self.coldest, coldest), marked(self.hottest, hottest)];
-        marks.extend(marked_centre);
-        Some(Temperatures {
-            photo: self,
-            scale: self.scale(coldest, hottest)?,
-            marks,
-        })
-    }
-}
+        let centre = self.centre.zip(centre);
+        let centre = centre.filter(|(_, t)| (coldest..=hottest).contains(t));
+        let middle = centre.map(|(anchor, t)| (anchor.brightness, t));
 
-/// A box of sensor pixels. All four sides are included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Selection {
-    pub left: usize,
-    pub top: usize,
-    pub right: usize,
-    pub bottom: usize,
-}
-
-impl Selection {
-    /// The box with these two pixels in opposite corners.
-    pub fn between(a: (usize, usize), b: (usize, usize)) -> Self {
-        Self {
-            left: a.0.min(b.0),
-            top: a.1.min(b.1),
-            right: a.0.max(b.0),
-            bottom: a.1.max(b.1),
-        }
-    }
-
-    /// Moved by this many pixels, stopping at the photo's edges.
-    pub fn moved(self, dx: isize, dy: isize) -> Self {
-        let dx = dx.clamp(-(self.left as isize), (COLUMNS - 1 - self.right) as isize);
-        let dy = dy.clamp(-(self.top as isize), (ROWS - 1 - self.bottom) as isize);
-        Self {
-            left: self.left.strict_add_signed(dx),
-            top: self.top.strict_add_signed(dy),
-            right: self.right.strict_add_signed(dx),
-            bottom: self.bottom.strict_add_signed(dy),
-        }
-    }
-
-    pub fn contains(&self, column: usize, row: usize) -> bool {
-        (self.left..=self.right).contains(&column) && (self.top..=self.bottom).contains(&row)
-    }
-
-    pub fn pixels(self) -> impl Iterator<Item = (usize, usize)> {
-        (self.top..=self.bottom).flat_map(move |y| (self.left..=self.right).map(move |x| (x, y)))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pixel {
-    pub column: usize,
-    pub row: usize,
-    pub temperature: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Extremes {
-    pub highest: Pixel,
-    pub lowest: Pixel,
-}
-
-/// How the temperature changes from one pixel to another.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gradient {
-    /// Positive if the second pixel is warmer.
-    pub difference: f32,
-    /// In sensor pixels.
-    pub distance: f32,
-}
-
-impl Gradient {
-    /// `None` for two spots on the same pixel.
-    pub fn per_pixel(self) -> Option<f32> {
-        (self.distance > 0.0).then(|| self.difference.abs() / self.distance)
-    }
-}
-
-pub struct Temperatures<'a> {
-    photo: &'a ThermalPhoto,
-    scale: Scale,
-    /// The marked pixels. They are covered, but their temperature is printed.
-    marks: Vec<Pixel>,
-}
-
-impl Temperatures<'_> {
-    /// `None` where a mark or label covers the picture.
-    pub fn at(&self, column: usize, row: usize) -> Option<f32> {
-        let marked = |mark: &&Pixel| (mark.column, mark.row) == (column, row);
-        let estimate = || {
-            let brightness = self.photo.brightness(column, row)?;
-            Some(self.scale.temperature(brightness))
+        let whole = Line::through(cold, hot);
+        let (line, trust) = self.choose_line(whole, cold, hot, middle);
+        let clipped = match trust {
+            Trust::CentreSetsScale(end) => Some(end),
+            _ => None,
         };
-        let printed = self.marks.iter().find(marked).map(|mark| mark.temperature);
-        printed.or_else(estimate)
-    }
-
-    /// `None` if either pixel is covered.
-    pub fn gradient(&self, from: (usize, usize), to: (usize, usize)) -> Option<Gradient> {
-        let across = to.0.abs_diff(from.0) as f32;
-        let down = to.1.abs_diff(from.1) as f32;
-        Some(Gradient {
-            difference: self.at(to.0, to.1)? - self.at(from.0, from.1)?,
-            distance: across.hypot(down),
-        })
-    }
-
-    /// `None` if everything in the box is covered.
-    pub fn extremes(&self, selection: Selection) -> Option<Extremes> {
-        let marks = self.marks.iter().copied();
-        let marks = marks.filter(|mark| selection.contains(mark.column, mark.row));
-        let pixels = selection.pixels().filter_map(|(column, row)| {
-            let temperature = self.at(column, row)?;
-            Some(Pixel {
-                column,
-                row,
-                temperature,
-            })
-        });
-        // Marks go first so that they win against equally hot or cold pixels.
-        marks.chain(pixels).fold(None, |found, pixel| {
-            let Some(Extremes { highest, lowest }) = found else {
-                return Some(Extremes {
-                    highest: pixel,
-                    lowest: pixel,
-                });
+        let reading = |brightness: f32| {
+            let limit = match clipped {
+                Some(End::Hottest) if self.is_clipped(End::Hottest, brightness) => Limit::AtLeast,
+                Some(End::Coldest) if self.is_clipped(End::Coldest, brightness) => Limit::AtMost,
+                _ => Limit::None,
             };
-            let higher = pixel.temperature > highest.temperature;
-            let lower = pixel.temperature < lowest.temperature;
-            Some(Extremes {
-                highest: if higher { pixel } else { highest },
-                lowest: if lower { pixel } else { lowest },
-            })
-        })
+            // The camera found nothing colder or hotter than its two marks.
+            let temperature = line.temperature(brightness).clamp(coldest, hottest);
+            Reading { temperature, limit }
+        };
+        let mut readings: Vec<_> = self.brightness.iter().map(|b| b.map(reading)).collect();
+        // The marked pixels are covered, but their temperature is printed.
+        let mut print = |anchor: Anchor, temperature: f32| {
+            readings[anchor.row * COLUMNS + anchor.column] = Some(Reading::exactly(temperature));
+            (anchor.column, anchor.row)
+        };
+        if let Some((anchor, temperature)) = centre {
+            print(anchor, temperature);
+        }
+        let marked = vec![print(self.coldest, coldest), print(self.hottest, hottest)];
+        Some((Temperatures::new(unit, readings, marked), trust))
+    }
+
+    fn choose_line(
+        &self,
+        whole: Line,
+        cold: Point,
+        hot: Point,
+        centre: Option<Point>,
+    ) -> (Line, Trust) {
+        for (end, clipped, other) in [(End::Hottest, hot, cold), (End::Coldest, cold, hot)] {
+            if !self.end_is_clipped(end) {
+                continue;
+            }
+            let Some(centre) = centre else {
+                return (whole, Trust::Clipped(end));
+            };
+            // The dark end is always a little squashed. That only matters if
+            // it shows at the centre.
+            let off = (whole.temperature(centre.0) - centre.1).abs();
+            if end == End::Coldest && off < SQUASHED * (hot.1 - cold.1) {
+                continue;
+            }
+            if (centre.0 - other.0).abs() < FAR_ENOUGH {
+                return (whole, Trust::Clipped(end));
+            }
+            let line = Line::through(other, centre);
+            // Only a temperature the picture has no brightness for is clipped.
+            if self.is_clipped(end, line.brightness(clipped.1)) {
+                return (line, Trust::CentreSetsScale(end));
+            }
+        }
+        let trust = centre.map_or(Trust::NoCentre, |(brightness, printed)| Trust::Centre {
+            printed,
+            estimate: whole.temperature(brightness),
+        });
+        (whole, trust)
+    }
+
+    pub fn is_black_hot(&self) -> bool {
+        self.hottest.brightness < self.coldest.brightness
+    }
+
+    /// Whether this brightness is as far as the picture goes at this end.
+    fn is_clipped(&self, end: End, brightness: f32) -> bool {
+        if (end == End::Hottest) == self.is_black_hot() {
+            brightness <= BLACK
+        } else {
+            brightness >= WHITE
+        }
+    }
+
+    /// Looks around the mark, which covers the middle of the hot or cold spot.
+    fn end_is_clipped(&self, end: End) -> bool {
+        let anchor = match end {
+            End::Hottest => self.hottest,
+            End::Coldest => self.coldest,
+        };
+        if self.is_clipped(end, anchor.brightness) {
+            return true;
+        }
+        let near = |middle: usize, size: usize| {
+            middle.saturating_sub(AROUND)..=(middle + AROUND).min(size - 1)
+        };
+        let columns = near(anchor.column, COLUMNS);
+        near(anchor.row, ROWS)
+            .flat_map(|row| columns.clone().map(move |column| row * COLUMNS + column))
+            .filter_map(|i| self.brightness[i])
+            .any(|brightness| self.is_clipped(end, brightness))
     }
 }
+
+/// Brightness from which a pixel counts as pure white or black.
+const WHITE: f32 = 250.0;
+const BLACK: f32 = 4.0;
+/// How far around a mark, in sensor pixels, to look for pure white or black.
+const AROUND: usize = 4;
+/// Two marks closer in brightness than this cannot fix a scale.
+const FAR_ENOUGH: f32 = 60.0;
+/// Error at the centre, as a share of the range, that a squashed end explains.
+const SQUASHED: f32 = 0.04;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Coldest,
+    Hottest,
+}
+
+/// How far the readings can be trusted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trust {
+    /// The coldest and hottest marks fixed the scale. This is what it gives
+    /// for the centre, to compare with what is printed there.
+    Centre { printed: f32, estimate: f32 },
+    /// This end is pure white or black, so the centre fixed the scale and
+    /// nothing is left to check it with.
+    CentreSetsScale(End),
+    /// This end is pure white or black, and the centre cannot stand in.
+    Clipped(End),
+    /// There is no centre temperature to check with.
+    NoCentre,
+}
+
+/// Brightness and temperature.
+type Point = (f32, f32);
 
 #[derive(Clone, Copy, Debug)]
-pub struct Scale {
-    cold: f32,
-    hot: f32,
-    from: f32,
-    to: f32,
+struct Line {
+    from: Point,
+    /// Degrees per step of brightness.
+    slope: f32,
 }
 
-impl Scale {
-    /// The camera found nothing colder or hotter than its two marks, so the
-    /// answer never leaves that range.
-    pub fn temperature(&self, brightness: f32) -> f32 {
-        let along = (brightness - self.from) / (self.to - self.from);
-        self.cold + (self.hot - self.cold) * along.clamp(0.0, 1.0)
+impl Line {
+    fn through(a: Point, b: Point) -> Self {
+        Self {
+            from: a,
+            slope: (b.1 - a.1) / (b.0 - a.0),
+        }
+    }
+
+    fn temperature(self, brightness: f32) -> f32 {
+        self.from.1 + self.slope * (brightness - self.from.0)
+    }
+
+    fn brightness(self, temperature: f32) -> f32 {
+        self.from.0 + (temperature - self.from.1) / self.slope
     }
 }
 
@@ -376,53 +339,41 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    /// A photo whose brightness climbs from left to right.
+    fn ramp(from: f32, to: f32) -> ThermalPhoto {
+        let level = |i: usize| (i % COLUMNS) as f32 / (COLUMNS - 1) as f32;
+        let anchor = |column: usize| Anchor {
+            column,
+            row: 96,
+            brightness: from + (to - from) * level(column),
+            printed: None,
+        };
+        ThermalPhoto {
+            coldest: anchor(0),
+            hottest: anchor(COLUMNS - 1),
+            centre: None,
+            unit: Unit::Celsius,
+            brightness: (0..COLUMNS * ROWS)
+                .map(|i| Some(from + (to - from) * level(i)))
+                .collect(),
+        }
+    }
+
     proptest! {
         /// White hot or black hot, a reading always lies between the two
-        /// printed temperatures and moves one way as brightness does.
+        /// printed temperatures and climbs from the cold mark to the hot one.
         #[test]
-        fn scale_stays_in_range_and_keeps_order(
-            cold in -40.0f32..500.0, span in 0.1f32..500.0,
+        fn readings_stay_in_range_and_in_order(
+            cold in -40.0f32..500.0, span in 0.5f32..500.0,
             from in 0.0f32..=255.0, to in 0.0f32..=255.0,
-            a in 0.0f32..=255.0, b in 0.0f32..=255.0,
         ) {
             prop_assume!((from - to).abs() >= 10.0);
-            let scale = Scale { cold, hot: cold + span, from, to };
-            let (ta, tb) = (scale.temperature(a), scale.temperature(b));
-            prop_assert!((cold - 0.01..=cold + span + 0.01).contains(&ta));
-            let brighter_is_hotter = from < to;
-            let in_order = if (a <= b) == brighter_is_hotter { ta <= tb } else { ta >= tb };
-            prop_assert!(a == b || in_order);
-            prop_assert!((scale.temperature(from) - cold).abs() < 0.01);
-            prop_assert!((scale.temperature(to) - (cold + span)).abs() < 0.01);
-        }
-
-        /// However far it is dragged, a box keeps its size and stays inside.
-        #[test]
-        fn moved_boxes_keep_their_size(
-            a in (0..COLUMNS, 0..ROWS), b in (0..COLUMNS, 0..ROWS),
-            dx in -400isize..400, dy in -400isize..400,
-        ) {
-            let before = Selection::between(a, b);
-            let after = before.moved(dx, dy);
-            prop_assert!(after.right < COLUMNS && after.bottom < ROWS);
-            prop_assert_eq!(after.right - after.left, before.right - before.left);
-            prop_assert_eq!(after.bottom - after.top, before.bottom - before.top);
-            prop_assert!(before.contains(a.0, a.1) && before.contains(b.0, b.1));
-        }
-
-        #[test]
-        fn units_round_trip(t in -50.0f32..600.0) {
-            let f = Unit::Celsius.convert(t, Unit::Fahrenheit);
-            prop_assert!((Unit::Fahrenheit.convert(f, Unit::Celsius) - t).abs() < 0.01);
-        }
-
-        #[test]
-        fn differences_convert_like_the_temperatures_they_come_from(
-            a in -50.0f32..600.0, b in -50.0f32..600.0,
-        ) {
-            let (from, to) = (Unit::Celsius, Unit::Fahrenheit);
-            let converted = from.convert(b, to) - from.convert(a, to);
-            prop_assert!((from.convert_difference(b - a, to) - converted).abs() < 0.01);
+            let (found, _) = ramp(from, to).temperatures(Unit::Celsius, cold, cold + span, None).unwrap();
+            let row: Vec<f32> = (0..COLUMNS).map(|x| found.at(x, 5, Unit::Celsius).unwrap().temperature).collect();
+            prop_assert!(row.iter().all(|t| (cold..=cold + span).contains(t)));
+            prop_assert!(row.windows(2).all(|pair| pair[1] >= pair[0]));
+            let close = |a: f32, b: f32| (a - b).abs() < 0.01 + span * 0.001;
+            prop_assert!(close(row[0], cold) && close(row[COLUMNS - 1], cold + span));
         }
     }
 }
