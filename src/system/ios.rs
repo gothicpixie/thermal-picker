@@ -122,8 +122,8 @@ fn load(result: &PHPickerResult, deliver: Deliver) {
 }
 
 /// For files to share.
-pub fn export_folder() -> PathBuf {
-    std::env::temp_dir().join("Export")
+pub fn new_export_folder() -> std::io::Result<PathBuf> {
+    super::new_folder_in(&std::env::temp_dir().join("Export"))
 }
 
 /// Shows what can be done with these files: save, print, send and so on.

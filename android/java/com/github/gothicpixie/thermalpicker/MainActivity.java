@@ -144,16 +144,16 @@ public class MainActivity extends NativeActivity {
     }
 
     /** Shows what can be done with these files, which are in the folder of ExportedFiles. */
-    void share(String[] names) {
+    void share(String[] paths) {
         ArrayList<Uri> files = new ArrayList<>();
-        for (String name : names) {
-            files.add(ExportedFiles.uri(name));
+        for (String path : paths) {
+            files.add(ExportedFiles.uri(path));
         }
         Intent intent = new Intent(Intent.ACTION_SEND_MULTIPLE)
                 .setType("*/*")
                 .putParcelableArrayListExtra(Intent.EXTRA_STREAM, files)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        ClipData clip = ClipData.newUri(getContentResolver(), names[0], files.get(0));
+        ClipData clip = ClipData.newUri(getContentResolver(), null, files.get(0));
         for (Uri file : files.subList(1, files.size())) {
             clip.addItem(getContentResolver(), new ClipData.Item(file));
         }

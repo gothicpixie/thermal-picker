@@ -12,23 +12,29 @@ import java.io.FileNotFoundException;
 
 /** Lets the apps that someone shares an exported photo with read it, and nothing else. */
 public class ExportedFiles extends ContentProvider {
-    static Uri uri(String name) {
+    /** `path` is that of a file in the folder for exports. */
+    static Uri uri(String path) {
         return new Uri.Builder()
                 .scheme("content")
                 .authority("com.github.gothicpixie.thermalpicker.files")
-                .appendPath(name)
+                .path(path)
                 .build();
     }
 
     private File file(Uri uri) throws FileNotFoundException {
-        String name = uri.getLastPathSegment();
-        // Also keeps ".." and the like out.
-        File folder = new File(getContext().getFilesDir(), "export");
-        File[] files = folder.listFiles((parent, other) -> other.equals(name));
-        if (files == null || files.length != 1) {
-            throw new FileNotFoundException(name);
+        File file = new File(getContext().getCacheDir(), "export");
+        for (String name : uri.getPathSegments()) {
+            // Also keeps ".." and the like out.
+            File[] found = file.listFiles((parent, other) -> other.equals(name));
+            if (found == null || found.length != 1) {
+                throw new FileNotFoundException(uri.getPath());
+            }
+            file = found[0];
         }
-        return files[0];
+        if (!file.isFile()) {
+            throw new FileNotFoundException(uri.getPath());
+        }
+        return file;
     }
 
     @Override

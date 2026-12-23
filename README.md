@@ -153,7 +153,7 @@ others.
 The app also runs on iPhone, iPad and Android 11 or newer, to read photos from the
 phone app and from handheld cameras. There is no download yet: you need to [build
 it](CONTRIBUTING.md#build-the-apps). So far it has been tried only in Apple's simulator
-and on a virtual Android phone.
+and on a virtual phone with Android 16.
 
 It cannot take photos there. iPhones do not let apps use this camera over USB, and on
 Android the app does not do it yet.

@@ -128,9 +128,14 @@ pub fn data_folder() -> PathBuf {
     folder.unwrap_or_default()
 }
 
-/// For files to share. `ExportedFiles.java` reads them from here.
-pub fn export_folder() -> PathBuf {
-    data_folder().join("export")
+/// `ExportedFiles.java` reads the files to share from here. Android does not back
+/// up its cache folder.
+fn exports() -> PathBuf {
+    data_folder().with_file_name("cache").join("export")
+}
+
+pub fn new_export_folder() -> std::io::Result<PathBuf> {
+    super::new_folder_in(&exports())
 }
 
 /// Calls a method of `MainActivity.java`.
@@ -195,13 +200,15 @@ pub fn chosen<'a>(
 
 /// Shows what can be done with these files: save, print, send and so on.
 pub fn share(files: &[PathBuf]) {
-    let names = files.iter().filter_map(|file| file.file_name()?.to_str());
-    let names: Vec<_> = names.collect();
+    let exports = exports();
+    let paths = files.iter();
+    let paths = paths.filter_map(|file| file.strip_prefix(&exports).ok()?.to_str());
+    let paths: Vec<_> = paths.collect();
     with_activity(|env, activity| {
-        let array = JObjectArray::<JString>::new(env, names.len(), JString::null())?;
-        for (i, name) in names.iter().enumerate() {
-            let name = JString::from_str(env, name)?;
-            array.set_element(env, i, name)?;
+        let array = JObjectArray::<JString>::new(env, paths.len(), JString::null())?;
+        for (i, path) in paths.iter().enumerate() {
+            let path = JString::from_str(env, path)?;
+            array.set_element(env, i, path)?;
         }
         let array = [JValue::Object(&array)];
         env.call_method(

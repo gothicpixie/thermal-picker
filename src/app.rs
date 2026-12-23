@@ -310,12 +310,13 @@ impl App {
         // chooses where they go.
         #[cfg(phone)]
         {
-            let folder = system::export_folder();
-            let _ = std::fs::remove_dir_all(&folder);
-            if let Err(error) = std::fs::create_dir_all(&folder) {
-                self.problem = Some(format!("The photo could not be exported: {error}."));
-                return;
-            }
+            let folder = match system::new_export_folder() {
+                Ok(folder) => folder,
+                Err(error) => {
+                    self.problem = Some(format!("The photo could not be exported: {error}."));
+                    return;
+                }
+            };
             let picture = folder.join(name.replace('/', "-"));
             self.export_to(&picture);
             if self.saved.take().is_some() {
