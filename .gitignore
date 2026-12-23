@@ -1,0 +1,7 @@
+/target
+/dist
+.DS_Store
+
+# Real photos and camera recordings are private.
+/samples
+*.raw

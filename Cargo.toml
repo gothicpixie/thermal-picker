@@ -1,0 +1,31 @@
+[package]
+name = "thermal-picker"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Click a pixel in a photo from an HTi thermal camera and read its temperature"
+
+[dependencies]
+arboard = "3"
+eframe = "0.35"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rfd = "0.17"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+egui_kittest = { version = "0.35", features = ["eframe"] }
+proptest = "1"
+serde_json = "1"
+
+[profile.dev]
+opt-level = 1
+
+# Tests decode and resize many photos.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true
