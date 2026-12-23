@@ -41,6 +41,8 @@ pub struct OpenPhoto {
     /// Numbers of the selected spots, the last one clicked at the end.
     pub selected: Vec<usize>,
     pub boxes: Vec<NamedBox>,
+    /// On a phone: there is no Shift key, and a finger hides what is below it.
+    pub by_finger: bool,
     drag: Option<Drag>,
     /// The pixel that was pressed, until the pointer leaves it.
     pressed: Option<(usize, usize)>,
@@ -122,6 +124,7 @@ impl OpenPhoto {
             spots: Vec::new(),
             selected: Vec::new(),
             boxes: Vec::new(),
+            by_finger: false,
             drag: None,
             pressed: None,
         }
@@ -243,8 +246,12 @@ impl OpenPhoto {
 
     /// Selects the spot here, or puts a new one.
     fn pick(&mut self, view: View, at: Pos2, add: bool) {
+        let mut add = add;
         let number = match self.spot_at(view, at) {
-            Some(spot) => spot.number,
+            Some(spot) => {
+                add |= self.by_finger;
+                spot.number
+            }
             None => {
                 let (column, row) = view.cell_at(at);
                 let number = self.spots.last().map_or(1, |last| last.number + 1);
@@ -499,7 +506,7 @@ impl OpenPhoto {
         let painter = ui.painter_at(area);
         view::draw_photo(&painter, area, self.texture.id(), 8.0);
 
-        let view = View::new(area, ui.input(|i| i.any_touches()));
+        let view = View::new(area, self.by_finger || ui.input(|i| i.any_touches()));
         let is_slow_click = self.follow_press(&response, view);
         self.handle_drag(&response, view);
         if (response.clicked() || is_slow_click)
@@ -519,6 +526,10 @@ impl OpenPhoto {
         }
 
         self.draw_marks(&painter, view, unit);
+        if self.by_finger {
+            self.draw_magnifier(ui, &painter, view, unit);
+            return;
+        }
         let (cursor, hint) = match (self.drag, response.hover_pos()) {
             (Some(Drag::MoveSpot { .. }), _) => (Some(CursorIcon::Grabbing), "Moving the spot"),
             (Some(Drag::Move { .. }), _) => (Some(CursorIcon::Grabbing), "Moving the box"),
@@ -538,6 +549,50 @@ impl OpenPhoto {
         let below = Rect::from_min_max(area.left_bottom(), area.right_bottom() + vec2(0.0, HINTS));
         let pointer = response.hover_pos().map(|at| view.cell_at(at));
         self.draw_hints(ui, below, hint, pointer);
+    }
+
+    /// Shows the pixels under the finger in a corner of the photo.
+    fn draw_magnifier(&self, ui: &Ui, painter: &egui::Painter, view: View, unit: Unit) {
+        const SIDE: f32 = 116.0;
+        const PIXELS: f32 = 21.0;
+        let Some(finger) = ui.input(|i| i.pointer.interact_pos()) else {
+            return;
+        };
+        let (column, row) = match self.drag {
+            // A spot moves along with the finger, not under it.
+            Some(Drag::MoveSpot { number, .. }) => {
+                let spot = self.spots.iter().find(|spot| spot.number == number);
+                let Some(spot) = spot else { return };
+                (spot.column, spot.row)
+            }
+            Some(Drag::Draw { .. }) if self.pressed.is_none() => view.cell_at(finger),
+            _ => return,
+        };
+        let left = view.area.left_top() + vec2(8.0, 8.0);
+        let right = view.area.right_top() + vec2(-8.0 - SIDE, 8.0);
+        let corner = if finger.x < view.area.center().x {
+            right
+        } else {
+            left
+        };
+        let area = Rect::from_min_size(corner, vec2(SIDE, SIDE));
+        let whole = vec2(COLUMNS as f32, ROWS as f32);
+        let middle = Pos2::new(column as f32 + 0.5, row as f32 + 0.5);
+        let shown = Rect::from_center_size(middle, vec2(PIXELS, PIXELS));
+        let part = Rect::from_min_max(
+            (shown.min.to_vec2() / whole).to_pos2(),
+            (shown.max.to_vec2() / whole).to_pos2(),
+        );
+        painter.rect_filled(area.expand(2.0), 12.0, Color32::WHITE);
+        view::draw_part(painter, area, self.texture.id(), part, 10.0);
+        let pixel = Rect::from_center_size(area.center(), vec2(SIDE, SIDE) / PIXELS);
+        for (width, colour) in [(3.0, Color32::BLACK), (1.5, Color32::WHITE)] {
+            let line = Stroke::new(width, colour);
+            painter.rect_stroke(pixel, 0.0, line, StrokeKind::Outside);
+        }
+        let reading = self.reading(column, row, unit);
+        let below = area.center_bottom() - vec2(0.0, 16.0);
+        view::draw_centred_tag(painter, below, &reading, Color32::WHITE);
     }
 
     fn general_hint(&self) -> &'static str {

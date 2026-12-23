@@ -4,16 +4,18 @@ mod layout;
 
 use std::io::{Cursor, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, TextureHandle};
 use image::DynamicImage;
 
 use crate::aim::Aim;
-use crate::camera::{self, Driver, Frame};
+use crate::camera::{Driver, Frame};
 use crate::camera_photo;
 use crate::export;
 use crate::open_photo::OpenPhoto;
 use crate::photo::{HEIGHT, Photo, WIDTH};
+use crate::system::{self, Chosen};
 use crate::temperatures::Unit;
 use crate::theme;
 use crate::thermal::ThermalPhoto;
@@ -24,11 +26,13 @@ const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::
 
 /// What the app uses outside its window. Tests bring their own.
 pub struct Outside {
-    pub camera: Driver,
+    /// `None` where the camera cannot be used.
+    pub camera: Option<Driver>,
     /// For photos taken with the app.
     pub photos: PathBuf,
     /// For the spots, boxes and corrected numbers of each photo.
     pub work: PathBuf,
+    pub is_phone: bool,
 }
 
 impl Outside {
@@ -36,15 +40,17 @@ impl Outside {
         let home = || dirs::home_dir().unwrap_or_default();
         let folder = |usual: Option<PathBuf>| usual.unwrap_or_else(home).join("Thermal Picker");
         Self {
-            camera: camera::driver(),
+            camera: crate::camera::driver(),
             photos: folder(dirs::picture_dir()),
             work: folder(dirs::data_dir()),
+            is_phone: cfg!(phone),
         }
     }
 }
 
 pub struct App {
-    camera: Driver,
+    camera: Option<Driver>,
+    is_phone: bool,
     photos: PathBuf,
     store: Store,
     photo: Option<OpenPhoto>,
@@ -57,6 +63,8 @@ pub struct App {
     /// Unit for showing readings.
     unit: Unit,
     command_last_held: f64,
+    /// The photo that was chosen on a phone.
+    inbox: Arc<Mutex<Option<Result<Chosen, String>>>>,
     icon: Option<TextureHandle>,
     was_full_screen: Option<bool>,
 }
@@ -72,8 +80,14 @@ struct Saved {
 impl App {
     pub fn new(ctx: &egui::Context, outside: Outside) -> Self {
         theme::apply(ctx);
+        #[cfg(phone)]
+        {
+            let ctx = ctx.clone();
+            system::watch_keyboard(move || ctx.request_repaint());
+        }
         Self {
             camera: outside.camera,
+            is_phone: outside.is_phone,
             photos: outside.photos,
             store: Store::new(outside.work),
             photo: None,
@@ -83,6 +97,7 @@ impl App {
             saved: None,
             unit: Unit::Fahrenheit,
             command_last_held: f64::NEG_INFINITY,
+            inbox: Arc::default(),
             icon: None,
             was_full_screen: None,
         }
@@ -91,19 +106,27 @@ impl App {
     pub fn open_file(&mut self, ctx: &egui::Context, path: &Path) {
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = name.to_string_lossy().into_owned();
-        let file = std::fs::read(path).map_err(|error| match error.kind() {
-            ErrorKind::NotFound => "the file is not there.".into(),
-            ErrorKind::PermissionDenied => "this app is not allowed to read it.".into(),
-            _ => error.to_string(),
-        });
-        let read = file.and_then(|file| {
-            let reader = image::ImageReader::new(Cursor::new(&file)).with_guessed_format();
-            let reader = reader.map_err(|error| error.to_string())?;
-            let picture = reader.decode().map_err(|error| error.to_string())?;
-            Ok((picture, camera_photo::temperatures(&file)))
-        });
-        match read {
-            Ok((picture, raw)) => self.open_picture(ctx, name, &picture, raw, Some(path)),
+        match std::fs::read(path) {
+            Ok(file) => self.open_bytes(ctx, name, &file, Some(path)),
+            Err(error) => {
+                let error = match error.kind() {
+                    ErrorKind::NotFound => "the file is not there.".into(),
+                    ErrorKind::PermissionDenied => "this app is not allowed to read it.".into(),
+                    _ => error.to_string(),
+                };
+                self.problem = Some(format!("{name} could not be opened: {error}"));
+            }
+        }
+    }
+
+    fn open_bytes(&mut self, ctx: &egui::Context, name: String, file: &[u8], path: Option<&Path>) {
+        let reader = image::ImageReader::new(Cursor::new(file)).with_guessed_format();
+        let picture = reader.map_err(image::ImageError::from);
+        match picture.and_then(|reader| reader.decode()) {
+            Ok(picture) => {
+                let raw = camera_photo::temperatures(file);
+                self.open_picture(ctx, name, &picture, raw, path);
+            }
             Err(error) => self.problem = Some(format!("{name} could not be opened: {error}")),
         }
     }
@@ -142,6 +165,7 @@ impl App {
     fn open(&mut self, ctx: &egui::Context, mut photo: OpenPhoto) {
         self.kept = self.store.load(&photo.id);
         photo.restore(self.kept.clone());
+        photo.by_finger = self.is_phone;
         self.unit = photo.usual_unit().unwrap_or(self.unit);
         self.photo = Some(photo);
         self.problem = None;
@@ -152,33 +176,50 @@ impl App {
     }
 
     fn choose_file(&mut self, ctx: &egui::Context) {
-        let dialog = rfd::FileDialog::new()
-            .set_title("Open a thermal photo")
-            .add_filter("Photos", &["jpg", "jpeg", "png"]);
-        if let Some(path) = dialog.pick_file() {
+        #[cfg(not(phone))]
+        if let Some(path) = system::choose_photo() {
             self.open_file(ctx, &path);
+        }
+        #[cfg(phone)]
+        {
+            let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+            system::choose_photo(Box::new(move |chosen| {
+                *inbox.lock().unwrap_or_else(PoisonError::into_inner) = Some(chosen);
+                ctx.request_repaint();
+            }));
+        }
+    }
+
+    /// Opens the photo that was chosen on a phone, once it is there.
+    fn open_chosen(&mut self, ctx: &egui::Context) {
+        let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        let chosen = inbox.take();
+        drop(inbox);
+        match chosen {
+            Some(Ok(chosen)) => self.open_bytes(ctx, chosen.name, &chosen.file, None),
+            Some(Err(problem)) => self.problem = Some(problem),
+            None => {}
         }
     }
 
     fn paste(&mut self, ctx: &egui::Context) {
-        let pasted = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_image());
-        let image = pasted.ok().and_then(|picture| {
-            let (width, height) = (picture.width as u32, picture.height as u32);
-            image::RgbaImage::from_raw(width, height, picture.bytes.into_owned())
-        });
-        match image {
+        #[cfg(not(phone))]
+        match system::paste() {
             Some(image) => self.open_picture(ctx, "Pasted photo".into(), &image.into(), None, None),
             None => self.problem = Some("There is no picture on the clipboard to paste.".into()),
         }
+        #[cfg(phone)]
+        let _ = ctx; // There is no button for it.
     }
 
     /// Shows what the camera sees.
     fn aim(&mut self, ctx: &egui::Context) {
+        let Some(camera) = &self.camera else { return };
         self.problem = None;
         self.saved = None;
         match &mut self.aim {
             Some(aim) => aim.show(),
-            None => self.aim = Some(Aim::start(ctx, self.camera.clone())),
+            None => self.aim = Some(Aim::start(ctx, camera.clone())),
         }
     }
 
@@ -219,12 +260,27 @@ impl App {
     fn choose_export(&mut self) {
         let Some(photo) = &self.photo else { return };
         let stem = Path::new(&photo.name).file_stem().unwrap_or_default();
-        let dialog = rfd::FileDialog::new()
-            .set_title("Export the marked-up photo and its readings")
-            .set_file_name(format!("{} readings.png", stem.to_string_lossy()))
-            .add_filter("Picture, with a table next to it", &["png"]);
-        if let Some(path) = dialog.save_file() {
+        let name = format!("{} readings.png", stem.to_string_lossy());
+        #[cfg(not(phone))]
+        if let Some(path) = system::choose_export(&name) {
             self.export_to(&path);
+        }
+        // Phones have no save dialog. The files are made first, and then one
+        // chooses where they go.
+        #[cfg(phone)]
+        {
+            let folder = std::env::temp_dir().join("Export");
+            let _ = std::fs::remove_dir_all(&folder);
+            if let Err(error) = std::fs::create_dir_all(&folder) {
+                self.problem = Some(format!("The photo could not be exported: {error}."));
+                return;
+            }
+            let picture = folder.join(name.replace('/', "-"));
+            self.export_to(&picture);
+            if self.saved.take().is_some() {
+                let table = picture.with_extension("csv");
+                system::share(&[picture, table]);
+            }
         }
     }
 

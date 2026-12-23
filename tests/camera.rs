@@ -10,7 +10,7 @@ use thermal_picker::temperatures::{Selection, Unit};
 #[test]
 #[ignore = "needs the camera"]
 fn the_camera_sends_temperatures_that_hold_still() {
-    let camera = Camera::start(driver(), || ());
+    let camera = Camera::start(driver().expect("no driver"), || ());
     let start = Instant::now();
     let average = |frame: &Frame| {
         let everything = Selection::between((0, 0), (255, 191));

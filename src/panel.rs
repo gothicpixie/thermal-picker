@@ -1,7 +1,9 @@
 //! The readings beside the photo.
 
+use eframe::egui::style::ScrollAnimation;
+use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{
-    self, Align2, Color32, Label, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    self, Align, Align2, Color32, Label, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
     WidgetType, vec2,
 };
 use egui_phosphor::regular as icons;
@@ -32,7 +34,11 @@ impl OpenPhoto {
         widgets::card(ui, "Spots", corner, |ui| {
             let last = self.selected.last();
             let Some(spot) = self.spots.iter().find(|s| Some(&s.number) == last) else {
-                let text = "Click the photo to read the temperature of a pixel.";
+                let text = if self.by_finger {
+                    "Tap the photo to read the temperature of a pixel."
+                } else {
+                    "Click the photo to read the temperature of a pixel."
+                };
                 widgets::invitation(ui, icons::CURSOR_CLICK, text);
                 return;
             };
@@ -64,6 +70,11 @@ impl OpenPhoto {
                     chosen = clicked.then_some(spot.number).or(chosen);
                     removed = remove.then_some(spot.number).or(removed);
                 }
+                if self.by_finger && self.selected.len() < 2 {
+                    ui.add_space(6.0);
+                    let text = "Tap another spot to compare the two.";
+                    ui.label(RichText::new(text).small().color(theme::FAINT));
+                }
             }
         });
         if clear {
@@ -73,7 +84,7 @@ impl OpenPhoto {
         if let Some(number) = removed {
             self.remove_spot(number);
         } else if let Some(number) = chosen {
-            self.select(number, adds_to_selection(ui.ctx()));
+            self.select(number, self.by_finger || adds_to_selection(ui.ctx()));
         }
     }
 
@@ -198,7 +209,7 @@ impl OpenPhoto {
     }
 
     fn printed_card(&mut self, ui: &mut Ui) {
-        let check = self.check();
+        let (check, by_finger) = (self.check(), self.by_finger);
         let Source::Estimated { printed, .. } = &mut self.source else {
             return;
         };
@@ -217,12 +228,19 @@ impl OpenPhoto {
                         ui.painter().circle_filled(area.center(), 3.5, colour);
                         ui.label(RichText::new(name).small().color(theme::SOFT))
                     });
+                    // Without a fixed id, it would lose the focus when the bar at the
+                    // bottom hides for a phone's keyboard.
                     let edit = egui::TextEdit::singleline(text)
+                        .id(egui::Id::new(("printed", name)))
                         .font(theme::bold(14.0))
                         .hint_text(RichText::new("Not read").font(theme::body(13.0)))
                         .margin(vec2(9.0, 6.0))
                         .desired_width(f32::INFINITY);
-                    ui.add(edit).labelled_by(label.inner.id);
+                    let edit = ui.add(edit).labelled_by(label.inner.id);
+                    keep_in_sight(ui, &edit);
+                    if by_finger && edit.gained_focus() {
+                        select_all(ui, &edit, text);
+                    }
                 }
             });
             ui.add_space(6.0);
@@ -231,6 +249,30 @@ impl OpenPhoto {
                 Err(text) => widgets::banner(ui, Tone::Warning, &text),
             }
         });
+    }
+}
+
+/// Scrolls to a field that is typed in, also when a phone's keyboard comes up.
+fn keep_in_sight(ui: &Ui, field: &egui::Response) {
+    let id = field.id.with("room");
+    if !field.has_focus() {
+        ui.data_mut(|data| data.remove::<f32>(id));
+        return;
+    }
+    let room = ui.clip_rect().height();
+    if ui.data(|data| data.get_temp(id)) != Some(room) {
+        ui.data_mut(|data| data.insert_temp(id, room));
+        field.scroll_to_me_animation(Some(Align::Center), ScrollAnimation::none());
+    }
+}
+
+/// On a phone it is hard to hit the right place in a short number, so typing
+/// replaces all of it. Another tap puts the cursor where the finger is.
+fn select_all(ui: &Ui, field: &egui::Response, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.id) {
+        let everything = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+        state.cursor.set_char_range(Some(everything));
+        state.store(ui.ctx(), field.id);
     }
 }
 

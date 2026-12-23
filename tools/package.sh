@@ -3,11 +3,49 @@
 #
 #     tools/package.sh mac        dist/Thermal Picker.app    (on a Mac)
 #     tools/package.sh windows    dist/Thermal Picker.exe    (needs mingw-w64)
+#     tools/package.sh ios        dist/ios/                  (needs Xcode and rustup)
+#     tools/package.sh ios-simulator  dist/ios-simulator/    (the same, to try out)
 set -eu
 cd "$(dirname "$0")/.."
 target_dir=${CARGO_TARGET_DIR:-target}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 mkdir -p dist
+
+# The desktop's Rust may be another one, without the parts for phones.
+use_rustup() {
+    PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+}
+
+# ios <Rust target> <Xcode platform>: leaves an unsigned app in $app.
+ios() {
+    use_rustup
+    export IPHONEOS_DEPLOYMENT_TARGET=16.0
+    cargo build --release --target "$1"
+    app="$app/Thermal Picker.app"
+    rm -rf "$app"
+    mkdir -p "$app"
+    cp "$target_dir/$1/release/thermal-picker" "$app/"
+    sed "s/VERSION/$version/" ios/Info.plist >"$app/Info.plist"
+
+    icon=$(mktemp -d)
+    set="$icon/Icon.xcassets/AppIcon.appiconset"
+    mkdir -p "$set"
+    cp assets/icon_ios.png "$set/icon.png"
+    cat >"$set/Contents.json" <<JSON
+{
+    "images": [
+        {"filename": "icon.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}
+    ],
+    "info": {"author": "xcode", "version": 1}
+}
+JSON
+    xcrun actool "$icon/Icon.xcassets" --compile "$app" --platform "$2" \
+        --minimum-deployment-target $IPHONEOS_DEPLOYMENT_TARGET \
+        --target-device iphone --target-device ipad \
+        --app-icon AppIcon --output-partial-info-plist "$icon/icon.plist" >/dev/null
+    /usr/libexec/PlistBuddy -c "Merge $icon/icon.plist" "$app/Info.plist"
+    rm -r "$icon"
+}
 
 case "${1:-}" in
 mac)
@@ -52,8 +90,17 @@ windows)
     cargo build --release --target x86_64-pc-windows-gnu
     cp "$target_dir/x86_64-pc-windows-gnu/release/thermal-picker.exe" "dist/Thermal Picker.exe"
     ;;
+ios)
+    app=dist/ios
+    ios aarch64-apple-ios iphoneos
+    ;;
+ios-simulator)
+    app=dist/ios-simulator
+    ios aarch64-apple-ios-sim iphonesimulator
+    codesign --force --sign - "$app"
+    ;;
 *)
-    sed -n '2,6p' "$0"
+    sed -n '2,8p' "$0"
     exit 1
     ;;
 esac

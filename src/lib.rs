@@ -9,6 +9,8 @@ mod marks;
 mod open_photo;
 mod panel;
 pub mod photo;
+mod run;
+mod system;
 pub mod temperatures;
 mod theme;
 pub mod thermal;
@@ -17,3 +19,5 @@ mod title_bar;
 mod view;
 mod widgets;
 mod work;
+
+pub use run::run;

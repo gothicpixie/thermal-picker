@@ -1,9 +1,8 @@
 //! The window: bars, photo, readings and messages.
 
-use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
+use eframe::egui::output::IMEOutput;
 use eframe::egui::{
     self, Align, Align2, ColorImage, Layout, Rect, RichText, Sense, Stroke, TextureFilter,
     TextureHandle, TextureOptions, Ui, UiBuilder, ViewportCommand, vec2,
@@ -12,6 +11,7 @@ use egui_phosphor::regular as icons;
 
 use super::App;
 use crate::aim::Choice;
+use crate::system;
 use crate::theme;
 use crate::widgets::{self, Look, Tone};
 
@@ -23,24 +23,53 @@ const BAR: f32 = 52.0;
 const PANEL: f32 = 356.0;
 
 impl eframe::App for App {
+    /// Keeps clear of a phone's clock, rounded corners and keyboard.
+    #[cfg(phone)]
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        input.safe_area_insets = Some(egui::SafeAreaInsets(system::covered()));
+    }
+
+    /// Shows behind a phone's clock and at its rounded corners.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        theme::SURFACE.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.update_title_bar(&ctx);
         self.handle_input(&ctx);
+        self.open_chosen(&ctx);
         self.update_camera(&ctx);
         if let Some(photo) = &mut self.photo {
             photo.update_temperatures();
         }
-        let is_narrow = ui.available_width() < NARROW;
-        if is_narrow {
-            self.phone_bars(ui);
-        } else {
-            egui::Panel::top("bar").frame(bar_frame(0)).show(ui, |ui| {
-                ui.set_height(BAR);
-                self.toolbar(ui);
+        let room = ctx.content_rect();
+        // On a phone held sideways, the photo needs the height more than anything.
+        let is_sideways = self.is_phone && room.width() > room.height();
+        let is_narrow = room.width() < NARROW && !is_sideways;
+        let uncovered = UiBuilder::new().max_rect(room);
+        ui.scope_builder(uncovered, |ui| {
+            if is_narrow {
+                self.phone_bars(ui);
+            } else {
+                egui::Panel::top("bar").frame(bar_frame(0)).show(ui, |ui| {
+                    ui.set_height(BAR);
+                    self.toolbar(ui);
+                });
+            }
+            self.content(ui, is_narrow);
+        });
+        if self.is_typing(&ctx) {
+            // egui closes the keyboard when the field is out of sight, as it is
+            // for a moment when the keyboard comes up.
+            ctx.output_mut(|output| {
+                output.ime.get_or_insert(IMEOutput {
+                    rect: Rect::ZERO,
+                    cursor_rect: Rect::ZERO,
+                    should_interrupt_composition: false,
+                });
             });
         }
-        self.content(ui, is_narrow);
         self.keep_work();
         self.message(&ctx, is_narrow);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -76,6 +105,15 @@ impl App {
         }
     }
 
+    /// Whether there is such a thing here at all.
+    fn has(&self, action: Action) -> bool {
+        match action {
+            Action::Open | Action::Export => true,
+            Action::Paste => !self.is_phone,
+            Action::TakePhoto => self.camera.is_some(),
+        }
+    }
+
     /// The bar at the top of a wide window.
     fn toolbar(&mut self, ui: &mut Ui) {
         let bar = ui.max_rect();
@@ -104,9 +142,13 @@ impl App {
         let content = UiBuilder::new().max_rect(bar);
         ui.scope_builder(content.layout(Layout::left_to_right(Align::Center)), |ui| {
             button(ui, Action::Open, Look::Normal, can[0]);
-            button(ui, Action::Paste, Look::Normal, can[1]);
+            if self.has(Action::Paste) {
+                button(ui, Action::Paste, Look::Normal, can[1]);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                button(ui, Action::TakePhoto, Look::Main, can[2]);
+                if self.has(Action::TakePhoto) {
+                    button(ui, Action::TakePhoto, Look::Main, can[2]);
+                }
                 button(ui, Action::Export, Look::Normal, can[3]);
                 ui.add_space(4.0);
                 widgets::unit_switch(ui, &mut unit, "Show in");
@@ -157,14 +199,15 @@ impl App {
                     });
                 });
             });
-        if self.is_aiming() {
+        if self.is_aiming() || self.is_typing(ui.ctx()) {
             return;
         }
         let mut chosen = None;
         egui::Panel::bottom("actions")
             .frame(bar_frame(8))
             .show(ui, |ui| {
-                let actions = [Action::Open, Action::TakePhoto, Action::Export];
+                let mut actions = vec![Action::Open, Action::TakePhoto, Action::Export];
+                actions.retain(|action| self.has(*action));
                 ui.columns(actions.len(), |columns| {
                     for (ui, action) in columns.iter_mut().zip(actions) {
                         let (icon, name) = action.label();
@@ -180,7 +223,13 @@ impl App {
         }
     }
 
+    /// Whether a phone's keyboard takes up half of the screen.
+    fn is_typing(&self, ctx: &egui::Context) -> bool {
+        self.is_phone && ctx.text_edit_focused()
+    }
+
     fn content(&mut self, ui: &mut Ui, is_narrow: bool) {
+        let is_typing = self.is_typing(ui.ctx());
         let margin = if is_narrow { 12.0 } else { 16.0 };
         let canvas = egui::Frame::new().fill(theme::CANVAS).inner_margin(margin);
         let canvas = egui::CentralPanel::default().frame(canvas);
@@ -196,7 +245,9 @@ impl App {
         }
         let Some(photo) = &mut self.photo else {
             let icon = self.icon.get_or_insert_with(|| load_icon(ui.ctx()));
-            let action = canvas.show(ui, |ui| start_screen(ui, icon)).inner;
+            let (has_camera, is_phone) = (self.camera.is_some(), self.is_phone);
+            let start = |ui: &mut Ui| start_screen(ui, icon, has_camera, is_phone);
+            let action = canvas.show(ui, start).inner;
             if let Some(action) = action {
                 self.act(ui.ctx(), action);
             }
@@ -206,7 +257,8 @@ impl App {
             canvas.show(ui, |ui| {
                 // The photo stays in sight while the readings scroll below it.
                 let width = ui.available_width();
-                let height = (width * 0.75).min(ui.available_height() * 0.6);
+                let share = if is_typing { 0.4 } else { 0.6 };
+                let height = (width * 0.75).min(ui.available_height() * share);
                 ui.allocate_ui(vec2(width, height), |ui| {
                     photo.picture(ui, self.unit, false);
                 });
@@ -282,6 +334,7 @@ impl App {
                             ui.label(icon.color(tone.colour()));
                             ui.label(text);
                             ui.add_space(4.0);
+                            #[cfg_attr(phone, expect(unused_variables))]
                             if let Some(file) = file {
                                 let show = if cfg!(target_os = "macos") {
                                     "Show in Finder"
@@ -289,7 +342,8 @@ impl App {
                                     "Show in folder"
                                 };
                                 if ui.button(show).clicked() {
-                                    show_in_folder(file);
+                                    #[cfg(not(phone))]
+                                    system::show_in_folder(file);
                                 }
                             }
                             close = widgets::remove_button(ui, "Close message");
@@ -382,10 +436,16 @@ fn load_icon(ctx: &egui::Context) -> TextureHandle {
     ctx.load_texture("icon", icon, smooth)
 }
 
-fn start_screen(ui: &mut Ui, icon: &TextureHandle) -> Option<Action> {
+fn start_screen(
+    ui: &mut Ui,
+    icon: &TextureHandle,
+    has_camera: bool,
+    is_phone: bool,
+) -> Option<Action> {
     let room = ui.available_rect_before_wrap();
     let width = room.width().min(430.0);
-    let place = Rect::from_center_size(room.center(), vec2(width, 392.0));
+    let height = if has_camera { 392.0 } else { 306.0 };
+    let place = Rect::from_center_size(room.center(), vec2(width, height));
     let mut chosen = None;
     ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
         ui.vertical_centered(|ui| {
@@ -410,11 +470,17 @@ fn start_screen(ui: &mut Ui, icon: &TextureHandle) -> Option<Action> {
                     "With the camera plugged into this computer",
                 ),
             ] {
+                if action == Action::TakePhoto && !has_camera {
+                    continue;
+                }
                 let icon = action.label().0;
                 if widgets::big_choice(ui, icon, name, detail, width).clicked() {
                     chosen = Some(action);
                 }
                 ui.add_space(10.0);
+            }
+            if is_phone {
+                return;
             }
             ui.add_space(10.0);
             let text = "You can also drop a photo here, or paste one.";
@@ -450,23 +516,4 @@ fn draw_drop_target(ctx: &egui::Context) {
         font,
         theme::TEXT,
     );
-}
-
-/// Opens a Finder or Explorer window with this file selected.
-fn show_in_folder(file: &Path) {
-    #[cfg(windows)]
-    let mut command = {
-        use std::os::windows::process::CommandExt;
-        let mut command = Command::new("explorer");
-        command.raw_arg(format!("/select,\"{}\"", file.display()));
-        command
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg("-R").arg(file);
-        command
-    };
-    // If this fails, no window opens. The message still says where the file is.
-    let _ = command.spawn();
 }

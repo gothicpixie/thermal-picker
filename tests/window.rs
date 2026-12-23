@@ -6,7 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::accesskit::Role;
-use eframe::egui::{DroppedFile, Event, Key, Modifiers, PointerButton, vec2};
+use eframe::egui::epaint::MarginF32;
+use eframe::egui::{
+    DroppedFile, Event, Key, Modifiers, PointerButton, Pos2, SafeAreaInsets, TouchDeviceId,
+    TouchId, TouchPhase, Vec2, vec2,
+};
 use egui_kittest::{Harness, kittest::Queryable};
 use thermal_picker::app::{App, Outside};
 use thermal_picker::camera::{CameraError, Driver, Frame};
@@ -31,13 +35,63 @@ fn window() -> Harness<'static, App> {
 
 fn window_in(folder: &Path, camera: Driver) -> Harness<'static, App> {
     let outside = Outside {
-        camera,
+        is_phone: false,
+        camera: Some(camera),
         photos: folder.join("photos"),
         work: folder.join("work"),
     };
     Harness::builder()
         .with_size(vec2(1240.0, 780.0))
         .build_eframe(|cc| App::new(&cc.egui_ctx, outside))
+}
+
+/// The app on a phone whose screen is `covered` at the edges.
+fn phone(size: Vec2, covered: MarginF32) -> Harness<'static, App> {
+    let folder = folder();
+    let outside = Outside {
+        is_phone: true,
+        camera: None,
+        photos: folder.join("photos"),
+        work: folder.join("work"),
+    };
+    let mut phone = Harness::builder()
+        .with_size(size)
+        .build_eframe(|cc| App::new(&cc.egui_ctx, outside));
+    cover(&mut phone, covered);
+    phone
+}
+
+fn cover(phone: &mut Harness<App>, covered: MarginF32) {
+    phone.input_mut().safe_area_insets = Some(SafeAreaInsets(covered));
+    phone.run();
+}
+
+/// A finger touches the middle of this for a moment.
+fn tap(phone: &mut Harness<App>, at: Pos2) {
+    for phase in [TouchPhase::Start, TouchPhase::End] {
+        phone.event(Event::Touch {
+            device_id: TouchDeviceId(1),
+            id: TouchId(1),
+            phase,
+            pos: at,
+            force: None,
+        });
+        let pressed = phase == TouchPhase::Start;
+        if pressed {
+            phone.event(Event::PointerMoved(at));
+        }
+        phone.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        if !pressed {
+            phone.event(Event::PointerGone);
+        }
+        phone.step();
+    }
+    phone.run();
 }
 
 fn width_of(window: &Harness<App>, name: &str) -> f32 {
@@ -198,6 +252,82 @@ fn a_narrow_window_has_everything_too() {
     window.get_by_role_and_label(Role::Button, "Export…");
     click_button(&mut window, "Take photo…");
     wait_for(&mut window, "The thermal camera was not found.");
+}
+
+/// An iPhone 17 held upright, below its clock and above its bottom edge.
+const IPHONE: (Vec2, MarginF32) = (
+    vec2(402.0, 874.0),
+    MarginF32 {
+        left: 0.0,
+        right: 0.0,
+        top: 62.0,
+        bottom: 34.0,
+    },
+);
+
+#[test]
+fn a_phone_has_no_camera_and_nothing_to_paste() {
+    let mut phone = phone(IPHONE.0, IPHONE.1);
+    phone.get_by_role_and_label(Role::Button, "Open a photo");
+    assert!(phone.query_by_label_contains("Paste").is_none());
+    assert!(phone.query_by_label_contains("Take").is_none());
+    assert!(phone.query_by_label_contains("Click").is_none());
+    drop_file(&mut phone, &photo("room"));
+    phone.get_by_label_contains("Tap the photo");
+    assert!(phone.get_by_label("Show in °C").rect().top() > IPHONE.1.top);
+    let export = phone.get_by_role_and_label(Role::Button, "Export…");
+    assert!(export.rect().bottom() <= IPHONE.0.y - IPHONE.1.bottom);
+}
+
+#[test]
+fn tapping_two_spots_compares_them() {
+    let mut phone = phone(IPHONE.0, IPHONE.1);
+    drop_file(&mut phone, &photo("room"));
+    let area = phone.get_by_label("Photo").rect();
+    let at = |column: f32, row: f32| area.min + vec2(column, row) * (area.width() / 256.0);
+    tap(&mut phone, at(149.5, 53.5));
+    tap(&mut phone, at(60.5, 150.5));
+    assert!(phone.query_by_label("Between spots").is_none());
+    tap(&mut phone, at(149.5, 53.5));
+    phone.get_by_label("Between spots");
+}
+
+#[test]
+fn the_field_that_is_typed_in_stays_above_the_keyboard() {
+    let (size, covered) = IPHONE;
+    let mut phone = phone(size, covered);
+    drop_file(&mut phone, &photo("room"));
+    let field = |phone: &Harness<App>| {
+        let field = phone.get_by_role_and_label(Role::TextInput, "Centre");
+        (field.rect(), field.is_focused())
+    };
+    phone.get_by_label("Centre").scroll_to_me();
+    phone.run();
+    let at = field(&phone).0.center();
+    tap(&mut phone, at);
+    assert!(field(&phone).1);
+    let keyboard = 336.0;
+    phone.input_mut().safe_area_insets = Some(SafeAreaInsets(MarginF32 {
+        bottom: keyboard,
+        ..covered
+    }));
+    for _ in 0..5 {
+        phone.step();
+        // Without this, the keyboard would close again.
+        assert!(phone.output().platform_output.ime.is_some());
+    }
+    let (area, is_focused) = field(&phone);
+    assert!(is_focused);
+    assert!(area.bottom() < size.y - keyboard, "{area:?}");
+    // Typing replaces the number.
+    phone.event(Event::Text("79.5".into()));
+    phone.run();
+    let field = phone.get_by_role_and_label(Role::TextInput, "Centre");
+    assert_eq!(field.value().as_deref(), Some("79.5"));
+    // Tapping the photo closes the keyboard.
+    let at = phone.get_by_label("Photo").rect().center();
+    tap(&mut phone, at);
+    assert!(phone.output().platform_output.ime.is_none());
 }
 
 #[test]

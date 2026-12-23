@@ -191,9 +191,10 @@ impl std::error::Error for CameraError {}
 /// Runs a camera until it fails or the feed is no longer wanted.
 pub type Driver = Arc<dyn Fn(&Feed) -> Result<(), CameraError> + Send + Sync>;
 
-/// The real camera.
-pub fn driver() -> Driver {
-    Arc::new(platform::run)
+/// The real camera. `None` on systems the app cannot use it on.
+pub fn driver() -> Option<Driver> {
+    let is_supported = cfg!(any(target_os = "macos", windows));
+    is_supported.then(|| Arc::new(platform::run) as Driver)
 }
 
 /// Where a driver delivers its frames.

@@ -89,8 +89,13 @@ pub fn fit(room: Rect) -> Rect {
 
 pub fn draw_photo(painter: &Painter, area: Rect, texture: TextureId, round: f32) {
     let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    draw_part(painter, area, texture, whole, round);
+}
+
+/// `part` goes from 0 to 1 across the whole photo.
+pub fn draw_part(painter: &Painter, area: Rect, texture: TextureId, part: Rect, round: f32) {
     let photo = RectShape::filled(area, round, Color32::WHITE);
-    painter.add(photo.with_texture(texture, whole));
+    painter.add(photo.with_texture(texture, part));
 }
 
 /// Marks the highest or lowest pixel of a box.
@@ -209,6 +214,11 @@ pub fn draw_tag(painter: &Painter, at: Pos2, lean: f32, text: &str, colour: Colo
         corner.y = corner.y.clamp(photo.top(), photo.bottom() - size.y);
         corner
     })
+}
+
+/// Text with its middle here.
+pub fn draw_centred_tag(painter: &Painter, middle: Pos2, text: &str, colour: Color32) {
+    text_box(painter, text, colour, |size| middle - size / 2.0);
 }
 
 /// Text on a dark box. `place` gets the size and returns the top left corner.
