@@ -251,9 +251,8 @@ impl App {
         self.kept = self.store.load(&photo.id, photo.size);
         photo.restore(self.kept.clone());
         photo.by_finger = self.is_phone;
-        let unit = self.settings.unit.or(photo.usual_unit());
-        self.unit = unit.unwrap_or(self.unit);
         self.photo = Some(photo);
+        self.choose_unit();
         self.problem = None;
         self.news = None;
         self.shows_settings = false;
@@ -327,14 +326,21 @@ impl App {
         }
     }
 
+    /// Goes by the settings, or else by the photo. Both may leave it as it is.
+    fn choose_unit(&mut self) {
+        let usual = self.photo.as_ref().and_then(OpenPhoto::usual_unit);
+        self.unit = self.settings.unit.or(usual).unwrap_or(self.unit);
+    }
+
     fn change_settings(&mut self, settings: Settings) {
         if settings == self.settings {
             return;
         }
-        if settings.unit != self.settings.unit {
-            self.unit = settings.unit.unwrap_or(self.unit);
-        }
+        let is_new_unit = settings.unit != self.settings.unit;
         self.settings = settings;
+        if is_new_unit {
+            self.choose_unit();
+        }
         if let Err(error) = settings.save(&self.settings_file) {
             self.problem = Some(format!(
                 "Your settings will be gone when you close the app, because they could not be \

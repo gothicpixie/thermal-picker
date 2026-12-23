@@ -176,17 +176,16 @@ fn changes(notes: &str) -> Vec<String> {
 /// Leaves out the addresses of links and the signs for bold text and code.
 fn without_markup(text: &str) -> String {
     let (mut plain, mut rest) = (String::new(), text);
-    while let Some((before, link)) = rest.split_once('[') {
+    // Not everything in brackets is a link.
+    while let Some((before, link)) = rest.split_once("](") {
+        let (Some((before, name)), Some((_, after))) =
+            (before.rsplit_once('['), link.split_once(')'))
+        else {
+            break;
+        };
         plain += before;
-        let parts = link.split_once("](");
-        let parts = parts.and_then(|(name, after)| Some((name, after.split_once(')')?.1)));
-        if let Some((name, after)) = parts {
-            plain += name;
-            rest = after;
-        } else {
-            plain.push('[');
-            rest = link;
-        }
+        plain += name;
+        rest = after;
     }
     (plain + rest).replace("**", "").replace('`', "")
 }
@@ -210,12 +209,15 @@ mod tests {
     #[test]
     fn answers_are_read() {
         let answer = r#"{ "url": "x", "tag_name": "v1.2.3", "body": "First.\r\n\r\n- **One**
-  and more of [it](https://example.com/a).\r\n- Two [sic] `b`\r\n\r\nGet\n  the - file.\n" }"#;
+  and more of [it](https://example.com/a).\r\n- Two [sic] `b`, [c](d) [e\r\n\r\nGet\n  the - file.\n" }"#;
         // A line cannot end inside a JSON text.
         let answer = answer.replace("\n  and", "\\r\\n  and");
         let release = read(answer.as_bytes()).unwrap();
         assert_eq!(release.version, Version([1, 2, 3]));
-        assert_eq!(release.changes, ["One and more of it.", "Two [sic] b"]);
+        assert_eq!(
+            release.changes,
+            ["One and more of it.", "Two [sic] b, c [e"]
+        );
 
         let no_notes = read(br#"{ "tag_name": "v1.2.3", "body": null }"#).unwrap();
         assert!(no_notes.changes.is_empty());

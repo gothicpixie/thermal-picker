@@ -37,7 +37,7 @@ fn window() -> Harness<'static, App> {
 }
 
 fn window_in(folder: &Path, camera: Driver) -> Harness<'static, App> {
-    window_with(folder, camera, Arc::new(|| panic!("nobody asked")))
+    window_with(folder, camera, Arc::new(|| Err(UpdateError::Offline)))
 }
 
 fn window_with(folder: &Path, camera: Driver, updates: update::Fetch) -> Harness<'static, App> {
@@ -1312,6 +1312,7 @@ fn the_unit_can_be_the_same_for_every_photo() {
     window.run();
     window.key_press(Key::Escape);
     window.run();
+    window.get_by_label("79.1 °F");
     // Opening a photo closes the settings too.
     click_button(&mut window, "Settings");
     drop_file(&mut window, &photo("room"));
@@ -1419,12 +1420,13 @@ fn updates_are_looked_for_at_the_start_only_if_that_is_switched_on() {
     // Nobody asked for this, so nobody hears that it did not work.
     let (mut window, github, asked) = open();
     github.send(Err(UpdateError::Offline)).unwrap();
-    while asked.load(Ordering::Relaxed) == 0 {
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    std::thread::sleep(Duration::from_millis(50));
+    std::thread::sleep(Duration::from_millis(500));
     window.run();
     assert!(window.query_by_label("Close message").is_none());
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    click_button(&mut window, "Settings");
+    window.get_by_label_contains("Check your internet connection");
+    click_button(&mut window, "Done");
 
     flip(&mut window);
     let (mut window, _github, asked) = open();
