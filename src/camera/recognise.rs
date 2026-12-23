@@ -60,43 +60,44 @@ impl Recogniser {
     pub fn look(&mut self, data: &[u8], stride: usize) -> Answer {
         self.pictures += 1;
         if let Some(found) = guess(&self.device, self.sends, data, stride) {
-            if self.likely.as_ref() == Some(&found) {
-                self.times += 1;
-            } else {
-                self.times = 1;
-            }
+            let is_same = self.likely.as_ref() == Some(&found);
+            self.times = if is_same { self.times + 1 } else { 1 };
             self.likely = Some(found.clone());
-            let is_similar =
-                |known: &Arc<Model>| **known != *found && known.is_laid_out_like(&found);
-            let is_in_doubt = built_in().iter().any(is_similar);
+            let is_in_doubt = !found.is_built_in() && known_like(&found).is_some();
             if self.times >= if is_in_doubt { IN_DOUBT } else { ENOUGH } {
                 return Answer::Found(found);
             }
         } else {
             self.likely = None;
+            self.times = 0;
         }
-        if self.pictures >= PATIENCE {
+        // What has the same answer for a while may still be found.
+        if self.pictures >= PATIENCE && self.times < ENOUGH {
             return Answer::GivenUp;
         }
         Answer::NotYet
     }
 }
 
+/// The camera the app knows that sends its temperatures in the same place.
+fn known_like(found: &Model) -> Option<&'static Arc<Model>> {
+    let place = |model: &Model| {
+        let Model { sends, size, .. } = *model;
+        (sends, size, model.temperature_row, model.big_endian)
+    };
+    built_in().iter().find(|known| place(known) == place(found))
+}
+
 fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Model>> {
     let known = built_in().iter().filter(|model| model.sends == sends);
+    // Another camera may send the same picture in other units. No unit makes the
+    // numbers of a usual view look usual in another one.
     let fits = |model: &&Arc<Model>| {
         let frame = Frame::read(model, data, stride);
         frame.is_some_and(|frame| {
             let numbers = Numbers::of(&frame.raw, model.size.columns);
-            // Another camera may send the same picture in other units. Then all
-            // of it is as warm as things usually are, and not only most of it.
-            let is_better = |other: Scale| USUAL.contains(&other.celsius(numbers.lowest));
-            let is_right = |scale| {
-                let is_likely = numbers.is_usual(scale) || !numbers.scale().is_some_and(is_better);
-                numbers.is_possible(scale) && is_likely
-            };
-            let is_new = numbers.highest > numbers.lowest && !is_video(&frame);
-            is_new && frame.is_picture() && model.scale.is_some_and(is_right)
+            let is_right = |scale| numbers.may_be_in(scale) && numbers.is_usual(scale);
+            !is_video(&frame) && frame.is_picture() && model.scale.is_some_and(is_right)
         })
     };
     if let Some(model) = known.into_iter().find(fits) {
@@ -140,10 +141,18 @@ fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Mo
                 ..(*frame.model).clone()
             })
         };
-        if let Some(scale) = numbers.scale() {
+        // Either a camera the app knows is aimed at something unusual, or this is
+        // another one. It is the other one if nothing would be unusually cold.
+        let known = known_like(&frame.model).and_then(|known| known.scale);
+        let known = known.filter(|scale| numbers.may_be_in(*scale));
+        let is_better = |scale: &Scale| USUAL.contains(&scale.celsius(numbers.lowest));
+        let usual = numbers.scale();
+        if let Some(scale) = usual.filter(is_better).or(known).or(usual) {
             return Some(found(Some(scale)));
         }
-        if without_scale.is_none() && numbers.are_smooth() && !has_even_colours(&frame, &numbers) {
+        let is_number = is_one_number(&frame, frame.model.big_endian);
+        if without_scale.is_none() && numbers.are_smooth() && is_number && !has_even_colours(&frame)
+        {
             without_scale = Some(found(None));
         }
     }
@@ -198,7 +207,7 @@ fn second_bytes(frame: &Frame) -> Vec<u8> {
 fn is_grey(frame: &Frame) -> bool {
     let colours = second_bytes(frame);
     let grey = colours.iter().filter(|byte| byte.abs_diff(128) <= 6);
-    grey.count() * 20 > colours.len() * 19 && !is_one_number(frame)
+    grey.count() * 20 > colours.len() * 19 && !is_one_number(frame, false)
 }
 
 /// The second bytes belong to two kinds of colour in turn. So each is more like
@@ -213,35 +222,38 @@ fn has_colours(frame: &Frame) -> bool {
             .sum::<usize>()
     };
     let next = difference(1);
-    next > colours.len() * 2 && next > difference(2) * 2
+    let alternates = next > colours.len() * 2 && next > difference(2) * 2;
+    // So may the columns of a sensor, a little.
+    alternates && !is_one_number(frame, true)
 }
 
-/// Whether the two bytes of a pixel belong together. Then the first one starts
-/// over where the second one changes, and the whole number hardly does. Always
-/// `false` if the second one never changes.
-fn is_one_number(frame: &Frame) -> bool {
-    let number = |raw: u16| match frame.model.big_endian {
-        true => raw.swap_bytes(),
-        false => raw,
+/// Whether the two bytes of a pixel belong together. Then the one that counts
+/// less starts over where the other one changes, and the whole number hardly
+/// does. Always `false` if the other one never changes.
+fn is_one_number(frame: &Frame, big_endian: bool) -> bool {
+    let number = |raw: &u16| match frame.model.big_endian == big_endian {
+        true => *raw,
+        false => raw.swap_bytes(),
     };
+    let columns = frame.model.size.columns;
+    let rows = frame.raw.chunks(columns);
+    let beside = rows.flat_map(|row| row.iter().zip(&row[1..]));
+    let below = frame.raw.iter().zip(&frame.raw[columns..]);
     let (mut changes, mut small) = (0, 0);
-    for row in frame.raw.chunks(frame.model.size.columns) {
-        for pair in row.windows(2) {
-            let (a, b) = (number(pair[0]), number(pair[1]));
-            changes += usize::from(a >> 8 != b >> 8);
-            small += usize::from(a >> 8 != b >> 8 && a.abs_diff(b) < 128);
-        }
+    for (a, b) in beside.chain(below) {
+        let (a, b) = (number(a), number(b));
+        changes += usize::from(a >> 8 != b >> 8);
+        small += usize::from(a >> 8 != b >> 8 && a.abs_diff(b) < 64);
     }
-    changes * 500 > frame.raw.len() && small * 2 > changes
+    changes * 1000 > frame.raw.len() && small * 2 > changes
 }
 
 /// The byte that counts less takes every value in temperatures, but colours are
-/// mostly close to grey. Says nothing about a view that is all the same.
-fn has_even_colours(frame: &Frame, numbers: &Numbers) -> bool {
+/// mostly close to grey.
+fn has_even_colours(frame: &Frame) -> bool {
     let low = frame.raw.iter().map(|raw| *raw as u8);
     let close = low.filter(|byte| byte.abs_diff(128) <= 40).count();
-    let is_varied = numbers.highest - numbers.lowest >= 512.0;
-    is_varied && close * 10 > frame.raw.len() * 6
+    close * 10 > frame.raw.len() * 6
 }
 
 /// What the numbers of a photo most likely mean, if nothing else is known.
@@ -284,6 +296,12 @@ impl Numbers {
         scale.celsius(self.lowest) > -70.0 && scale.celsius(self.highest) < 1000.0
     }
 
+    /// Whether this can be a picture in this unit.
+    fn may_be_in(&self, scale: Scale) -> bool {
+        let is_clean = self.step < scale.steps_per_degree;
+        self.highest > self.lowest && is_clean && self.is_possible(scale)
+    }
+
     /// Whether most of the picture is as warm as things usually are.
     fn is_usual(&self, scale: Scale) -> bool {
         USUAL.contains(&scale.celsius(self.median))
@@ -292,12 +310,10 @@ impl Numbers {
     /// The unit in which that is the case.
     fn scale(&self) -> Option<Scale> {
         let from_room = |scale: Scale| (scale.celsius(self.median) - 25.0).abs();
-        let is_clean = |scale: &Scale| self.step < scale.steps_per_degree;
         STEPS
             .map(Scale::kelvin)
             .into_iter()
-            .filter(|scale| self.highest > self.lowest && is_clean(scale))
-            .filter(|scale| self.is_possible(*scale) && self.is_usual(*scale))
+            .filter(|scale| self.may_be_in(*scale) && self.is_usual(*scale))
             .min_by(|a, b| from_room(*a).total_cmp(&from_room(*b)))
     }
 
@@ -497,6 +513,11 @@ pub(super) mod tests {
         };
         let data: Vec<u8> = (0..sends.pixels()).flat_map(pixel).collect();
         assert_eq!(guess("Webcam", sends, &data, sends.columns * 2), None);
+
+        // A picture that is all in one colour could be part of any number.
+        let plain = |p: usize| [20 + (p % sends.columns / 12) as u8, 160];
+        let data: Vec<u8> = (0..sends.pixels()).flat_map(plain).collect();
+        assert_eq!(guess("Webcam", sends, &data, sends.columns * 2), None);
     }
 
     /// A camera like the first one, whose view is warmer by this much.
@@ -520,11 +541,42 @@ pub(super) mod tests {
             panic!();
         };
         assert_eq!(found.scale, Some(Scale::kelvin(100.0)));
-        // The night sky, and something hot that fills most of the view.
-        for by in [-65.0, 95.0] {
-            let found = warmer(64.0, by).recognised();
-            assert_eq!(found, Answer::Found(Model::first()), "{by}");
+        // The night sky, and something hot that fills most of the view. The last
+        // one is a cold view from another camera, which looks the same.
+        for (steps, by) in [(64.0, -65.0), (64.0, 95.0), (100.0, -45.0)] {
+            let Answer::Found(found) = warmer(steps, by).recognised() else {
+                panic!("{by}");
+            };
+            assert_eq!(found.scale, Model::first().scale, "{by}");
+            // So nobody is told that these are the right temperatures.
+            assert!(!found.confirmed && !found.is_built_in(), "{by}");
         }
+        // Rows across which the second byte changes only once.
+        let made = Made {
+            sends: Size::new(640, 512),
+            size: Size::new(640, 512),
+            picture: None,
+            temperatures: 0,
+            ..warmer(100.0, 0.0)
+        };
+        let row = |y: usize| (32_700 + y as u16 / 4).to_le_bytes().repeat(640);
+        let data: Vec<u8> = (0..512).flat_map(row).collect();
+        let found = guess("New", made.sends, &data, 1280).unwrap();
+        assert_eq!(found.scale, Some(Scale::kelvin(100.0)));
+    }
+
+    #[test]
+    fn columns_may_differ_a_little() {
+        // About 22 °C, with every second column 0.08 °C too warm.
+        let sends = Size::new(160, 120);
+        let number = |i: usize| {
+            let (x, y) = (i % sends.columns, i / sends.columns);
+            29_400 + x / 4 + y * 2 + x % 2 * 8
+        };
+        let numbers = (0..sends.pixels()).map(|i| number(i) as u16);
+        let data: Vec<u8> = numbers.flat_map(u16::to_be_bytes).collect();
+        let found = guess("New", sends, &data, 320).unwrap();
+        assert!(found.big_endian && found.scale == Some(Scale::kelvin(100.0)));
     }
 
     #[test]
@@ -537,6 +589,27 @@ pub(super) mod tests {
         }
         let answers = (0..5).map(|i| recogniser.look(&warmer(64.0, 0.0).frame(i), 512));
         assert_eq!(answers.last(), Some(Answer::Found(Model::first())));
+    }
+
+    #[test]
+    fn a_camera_in_doubt_is_not_given_up() {
+        let mut recogniser = Recogniser::new("New".into(), Size::new(256, 384));
+        for _ in 0..PATIENCE - 100 {
+            assert_eq!(recogniser.look(&[0; 196_608], 512), Answer::NotYet);
+        }
+        let hot = warmer(64.0, 175.0).frame(0);
+        for _ in 1..IN_DOUBT {
+            assert_eq!(recogniser.look(&hot, 512), Answer::NotYet);
+        }
+        assert!(matches!(recogniser.look(&hot, 512), Answer::Found(_)));
+
+        // Unless it stops making sense.
+        let mut recogniser = Recogniser::new("New".into(), Size::new(256, 384));
+        recogniser.pictures = PATIENCE;
+        for _ in 0..ENOUGH {
+            recogniser.look(&hot, 512);
+        }
+        assert_eq!(recogniser.look(&[0; 196_608], 512), Answer::GivenUp);
     }
 
     #[test]

@@ -86,8 +86,10 @@ A camera that sends the same picture in the same unit as the HT-203H is taken fo
 one, so the app shows that name.
 
 Five pictures in a row have to give the same answer. It takes 300, about 12 seconds,
-if the pictures are laid out like those of a camera the app knows but the unit seems
-to be another: that camera may only be aimed at something very hot.
+if the pictures are laid out like those of a camera the app knows but most of the view
+would be colder than -30 °C or hotter than 100 °C in its unit. The camera may be aimed
+at something unusual, or be another one. If it stays that way, the app takes the unit
+that is more likely and says that it is a guess.
 
 The answer stays a guess until someone types a temperature they know.
 [`src/known.rs`](../src/known.rs) then compares: up to 4 °C apart is fine. Otherwise it
