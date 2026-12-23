@@ -29,7 +29,7 @@ public class MainActivity extends NativeActivity {
     private static final int LARGEST = 64 << 20;
 
     /** The photo that was chosen last. */
-    private volatile Uri latest;
+    private Uri latest;
 
     // These are in src/system/android.rs.
 
@@ -113,7 +113,9 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == CHOOSE && result == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
-            latest = uri;
+            synchronized (this) {
+                latest = uri;
+            }
             // It may have to be downloaded first.
             new Thread(() -> read(uri)).start();
         }
@@ -134,14 +136,19 @@ public class MainActivity extends NativeActivity {
             problem = name + " could not be opened" + (why == null ? "." : ": " + why);
         }
         // Another photo may have been chosen while this one was downloaded.
-        if (uri == latest) {
-            chosen(name, file, problem);
+        synchronized (this) {
+            if (uri == latest) {
+                chosen(name, file, problem);
+            }
         }
     }
 
     /** Null if it is too large. */
     private byte[] contentOf(Uri uri) throws IOException {
         try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) {
+                throw new IOException();
+            }
             ByteArrayOutputStream file = new ByteArrayOutputStream();
             byte[] part = new byte[1 << 16];
             for (int count = input.read(part); count >= 0; count = input.read(part)) {
