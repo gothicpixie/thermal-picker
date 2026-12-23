@@ -47,7 +47,17 @@ def packages(target):
 
 def texts(package):
     folder = Path(package["manifest_path"]).parent
-    files = [f for f in folder.iterdir() if f.is_file() and f.name.upper().startswith(NAMES)]
+    files = [f for f in folder.rglob("*") if f.is_file() and f.name.upper().startswith(NAMES)]
+    # Some packages contain a library in C with its own. Where that offers two, the app
+    # uses the first. The GPL only covers tools that are not in the app.
+    files = [
+        f
+        for f in files
+        if f.suffix != ".rs"
+        and "tests" not in f.relative_to(folder).parts
+        and "GPL" not in f.name
+        and not (f.name == "COPYING" and (f.parent / "LICENSE").exists())
+    ]
     # The fonts that come with egui have their own.
     files += (folder / "fonts").glob("*.txt")
     for file in sorted(files):

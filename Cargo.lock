@@ -4022,6 +4022,7 @@ version = "0.5.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
+ "bzip2",
  "chrono",
  "crc32fast",
  "dirs",
@@ -4047,6 +4048,7 @@ dependencies = [
  "serde_json",
  "windows",
  "winresource",
+ "xz2",
 ]
 
 [[package]]

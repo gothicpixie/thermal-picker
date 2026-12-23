@@ -82,6 +82,13 @@ mac)
     fi
     cp LICENSE dist/THIRD-PARTY-LICENSES.txt "$app/Contents/Resources/"
 
+    others=$(otool -L "$app/Contents/MacOS/thermal-picker" |
+        awk '/^\t/ && $1 !~ /^\/(usr\/lib|System)\// { print $1 }')
+    if [ -n "$others" ]; then
+        echo "Other Macs do not have what the app needs: $others" >&2
+        exit 1
+    fi
+
     icons=$(mktemp -d)/icon.iconset
     mkdir "$icons"
     for size in 16 32 128 256; do
