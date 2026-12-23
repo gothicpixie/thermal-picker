@@ -4,6 +4,7 @@
 //! next, once their two bytes are put together the right way around. Rooms and
 //! people then only make sense in one of the few units such cameras use.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::{Frame, steps};
@@ -13,10 +14,16 @@ use crate::temperatures::Size;
 /// Steps per kelvin that cameras are known to use.
 const STEPS: [f32; 4] = [10.0, 16.0, 64.0, 100.0];
 
-/// How many pictures have to give the same answer.
+/// How many pictures in a row have to give the same answer.
 const ENOUGH: u32 = 5;
+/// The same if it might be a camera the app knows, aimed at something unusual.
+/// Taking 200 °C for 30 °C would be dangerous.
+const IN_DOUBT: u32 = 300;
 /// The HT-203H sends 190 black or noisy pictures before the first real one.
 pub const PATIENCE: u32 = 600;
+
+/// How warm most things are that people look at, in °C.
+const USUAL: Range<f32> = -30.0..100.0;
 
 /// Rows below the picture in which some cameras send other numbers.
 const EXTRA_ROWS: usize = 8;
@@ -59,7 +66,10 @@ impl Recogniser {
                 self.times = 1;
             }
             self.likely = Some(found.clone());
-            if self.times >= ENOUGH {
+            let is_similar =
+                |known: &Arc<Model>| **known != *found && known.is_laid_out_like(&found);
+            let is_in_doubt = built_in().iter().any(is_similar);
+            if self.times >= if is_in_doubt { IN_DOUBT } else { ENOUGH } {
                 return Answer::Found(found);
             }
         } else {
@@ -78,9 +88,11 @@ fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Mo
         let frame = Frame::read(model, data, stride);
         frame.is_some_and(|frame| {
             let numbers = Numbers::of(&frame.raw, model.size.columns);
-            // Another camera may send the same picture in other units.
+            // Another camera may send the same picture in other units. Then all
+            // of it is as warm as things usually are, and not only most of it.
+            let is_better = |other: Scale| USUAL.contains(&other.celsius(numbers.lowest));
             let is_right = |scale| {
-                let is_likely = numbers.is_usual(scale) || numbers.scale().is_none();
+                let is_likely = numbers.is_usual(scale) || !numbers.scale().is_some_and(is_better);
                 numbers.is_possible(scale) && is_likely
             };
             let is_new = numbers.highest > numbers.lowest && !is_video(&frame);
@@ -274,7 +286,7 @@ impl Numbers {
 
     /// Whether most of the picture is as warm as things usually are.
     fn is_usual(&self, scale: Scale) -> bool {
-        (-30.0..100.0).contains(&scale.celsius(self.median))
+        USUAL.contains(&scale.celsius(self.median))
     }
 
     /// The unit in which that is the case.
@@ -353,8 +365,10 @@ pub(super) mod tests {
 
         fn recognised(self) -> Answer {
             let mut recogniser = Recogniser::new("New".into(), self.sends);
-            let answers = (0..PATIENCE as usize)
-                .map(|i| recogniser.look(&self.frame(i), self.sends.columns * 2));
+            // Making them takes longer than looking at them.
+            let frames = [0, 1, 2].map(|i| self.frame(i));
+            let frames = frames.iter().cycle().take(PATIENCE as usize);
+            let answers = frames.map(|frame| recogniser.look(frame, self.sends.columns * 2));
             let mut answers = answers.skip_while(|answer| *answer == Answer::NotYet);
             answers.next().unwrap()
         }
@@ -506,9 +520,23 @@ pub(super) mod tests {
             panic!();
         };
         assert_eq!(found.scale, Some(Scale::kelvin(100.0)));
-        // The night sky.
-        let sky = warmer(64.0, -65.0).recognised();
-        assert_eq!(sky, Answer::Found(Model::first()));
+        // The night sky, and something hot that fills most of the view.
+        for by in [-65.0, 95.0] {
+            let found = warmer(64.0, by).recognised();
+            assert_eq!(found, Answer::Found(Model::first()), "{by}");
+        }
+    }
+
+    #[test]
+    fn a_known_camera_aimed_at_something_hot_is_not_taken_for_another() {
+        let mut recogniser = Recogniser::new("New".into(), Size::new(256, 384));
+        // It would be 27 °C in steps of 1/100 K.
+        let hot = warmer(64.0, 175.0).frame(0);
+        for _ in 1..IN_DOUBT {
+            assert_eq!(recogniser.look(&hot, 512), Answer::NotYet);
+        }
+        let answers = (0..5).map(|i| recogniser.look(&warmer(64.0, 0.0).frame(i), 512));
+        assert_eq!(answers.last(), Some(Answer::Found(Model::first())));
     }
 
     #[test]

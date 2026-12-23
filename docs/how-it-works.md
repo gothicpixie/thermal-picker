@@ -85,11 +85,14 @@ pictures:
 A camera that sends the same picture in the same unit as the HT-203H is taken for
 one, so the app shows that name.
 
-Five pictures in a row have to give the same answer. It stays a guess until someone
-types a temperature they know. [`src/known.rs`](../src/known.rs) then compares: up to
-4 °C apart is fine. Otherwise it draws a straight line through two or more known
-temperatures that are at least 10 °C apart, and only accepts it if it misses none of
-them by more than 4 °C.
+Five pictures in a row have to give the same answer. It takes 300, about 12 seconds,
+if the pictures are laid out like those of a camera the app knows but the unit seems
+to be another: that camera may only be aimed at something very hot.
+
+The answer stays a guess until someone types a temperature they know.
+[`src/known.rs`](../src/known.rs) then compares: up to 4 °C apart is fine. Otherwise it
+draws a straight line through two or more known temperatures that are at least 10 °C
+apart, and only accepts it if it misses none of them by more than 4 °C.
 
 This was tested with made-up cameras in many sizes, and with a recording of the
 HT-203H whose edge was cut off so that the app did not know it. It found the right
