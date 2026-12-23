@@ -8,7 +8,13 @@ into your Mac or Windows 11 PC and take one. It also opens
 
 **[Download](https://github.com/gothicpixie/thermal-picker/releases/latest)** ·
 [Use it](#use-it) · [Accuracy](#can-i-trust-the-numbers) ·
-[Other cameras](#other-cameras) · [Contribute](CONTRIBUTING.md)
+[Other cameras](#other-cameras) · [Phones](#phones-and-tablets) ·
+[Contribute](CONTRIBUTING.md)
+
+> [!NOTE]
+> The download, version 0.5.0, works with the HT-203H and photos from its phone app.
+> Photos from handheld cameras and other apps, other USB cameras, and the Android app
+> are newer than that. To use them now, [build the app](CONTRIBUTING.md#build-the-apps).
 
 ![Two spots joined by a dotted line with the temperature difference, and two boxes with their highest, lowest and average temperature](docs/images/desktop.png)
 
@@ -18,7 +24,7 @@ into your Mac or Windows 11 PC and take one. It also opens
 - **Camera.** Take photos that hold the measured temperature of every pixel.
 - **Export.** Save the marked-up photo and a table for Excel or Numbers.
 
-Everything happens on your computer. The app never goes online.
+Everything happens on your computer or phone. The app never goes online.
 
 ## Install it
 
@@ -26,9 +32,9 @@ Everything happens on your computer. The app never goes online.
    [latest release](https://github.com/gothicpixie/thermal-picker/releases/latest).
 2. **Mac:** open it and move Thermal Picker to Applications. **Windows:** right-click
    the ZIP file, choose **Extract All**, and open Thermal Picker in the new folder.
-3. If the system stops you the first time: on a Mac, open **System Settings >
-   Privacy & Security** and choose **Open Anyway**. If Windows says it protected your
-   PC, choose **More info**, then **Run anyway**.
+3. The first time, a Mac asks if you want to open an app from the internet: choose
+   **Open**. Windows may say it protected your PC, because the Windows app is not
+   signed: choose **More info**, then **Run anyway**.
 
 It needs macOS 11 or newer, or Windows 11. The "N" editions of Windows also need Microsoft's
 free Media Feature Pack to use the camera.
@@ -83,6 +89,8 @@ temperatures you know](#photos-from-other-apps).
 
 ### Photos from handheld cameras
 
+*Not in version 0.5.0.*
+
 Many handheld cameras save the temperature of every pixel along with the picture. The
 app reads it from these files:
 
@@ -92,6 +100,8 @@ app reads it from these files:
 | Fluke | IS2 |
 | HTi | JPG |
 | InfiRay | IRG |
+
+iPhones and iPads can open only the JPG files.
 
 Open the original file. Editing it, or sending it through a messaging app, usually
 removes the temperatures. The app shows its own white hot picture of them, whatever
@@ -119,6 +129,8 @@ centre temperature and warns you when they disagree.
 use the app for medical or safety decisions.
 
 ## Other cameras
+
+*Not in version 0.5.0.*
 
 The HTi HT-203H is the only real camera this was tried with. For others, the app works
 out by itself how they send their temperatures. That was tested with made-up cameras,
@@ -154,6 +166,9 @@ The app also runs on iPhone, iPad and Android 11 or newer, to read photos from t
 phone app and from handheld cameras. There is no download yet: you need to [build
 it](CONTRIBUTING.md#build-the-apps). So far it has been tried only in Apple's simulator
 and on a virtual phone with Android 16.
+
+Tap a pixel to read it, and drag to draw a box. To compare two spots, tap the first
+one again. **Export** opens the phone's share menu.
 
 It cannot take photos there. iPhones do not let apps use this camera over USB, and on
 Android the app does not do it yet.

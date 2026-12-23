@@ -69,7 +69,8 @@ your computer, which is fine for trying it out: `adb install "dist/Thermal Picke
 ## Make a release
 
 1. Set the version in `Cargo.toml`, run `cargo check`, and describe it in
-   `CHANGELOG.md` under a title with that number.
+   `CHANGELOG.md` under a title with that number. In `README.md`, take out the notes
+   about what the last version could not do.
 2. Once that is on `main`, tag it, for example `git tag v0.5.0`, and push the tag.
    GitHub runs the checks, builds both apps and puts them in a draft release.
 3. Sign the Mac app with `tools/notarize.sh`. Without this, macOS warns about the
