@@ -82,8 +82,15 @@ PNG and TIFF files are left out: the library takes any grey in them for temperat
 
 The tests use files made by
 [`tools/make_saved_photos.py`](../tools/make_saved_photos.py), which does not use the
-library. All temperatures were within 0.06 °C. No real photo has been tried. Fluke has
-used three kinds of IS2 file; the one for the tests is like those of a Ti400.
+library. All temperatures were within 0.06 °C. Fluke has used three kinds of IS2 file;
+the one for the tests is like those of a Ti400.
+
+Three real FLIR photos from the [library's
+samples](https://github.com/anieuwland/blackbody/tree/main/libblackbody/thermograms)
+were compared with the temperatures printed on them. Those from an E5 and a ThermaCAM
+B400 matched to within 0.1 °C. In a box on the one from an SC660, the average matched
+too, but the highest was 0.5 °C and the lowest 0.2 °C above the printed number. No real
+photo from another maker has been tried.
 
 Damaged files, and small ones that unpack to more than there is memory for, are turned
 away. One case is left: a FLIR file made on purpose to claim a huge size.

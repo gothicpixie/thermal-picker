@@ -94,14 +94,16 @@ app reads it from these files:
 | HTi | JPG |
 | InfiRay | IRG |
 
-iPhones and iPads can open only the JPG files.
+These files are also called radiometric images or thermograms. iPhones and iPads can
+open only the JPG files.
 
 Open the original file. Editing it, or sending it through a messaging app, usually
 removes the temperatures. The app shows its own white hot picture of them, whatever
 colours the camera used.
 
-This was only tried with files made for testing, not with real photos. If yours does
-not open or looks wrong, please [tell
+Real photos from three FLIR cameras were within 0.9 °F (0.5 °C) of the temperatures
+printed on them. For the other makers, only files made for testing were tried. If your
+photo does not open or looks wrong, please [tell
 us](https://github.com/gothicpixie/thermal-picker/issues/new/choose).
 
 ## Can I trust the numbers?
