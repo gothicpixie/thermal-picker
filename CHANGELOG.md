@@ -9,6 +9,7 @@
   temperature the camera measured for every pixel.
 - Open white hot and black hot photos of any shape from other apps, and read them with
   two temperatures you know.
+- The app can be built for Android, to read photos. There is no download yet.
 - A thermal camera is found even if another webcam is broken or in use on Windows.
 
 Photos taken with an HT-203H still open in version 0.5.0. Those from other cameras

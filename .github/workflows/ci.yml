@@ -42,3 +42,19 @@ jobs:
         run: |
           rustup target add aarch64-apple-ios-sim
           cargo clippy --locked --target aarch64-apple-ios-sim -- -D warnings
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: android-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: android-${{ env.RUSTUP_TOOLCHAIN }}-
+      - run: tools/package.sh android

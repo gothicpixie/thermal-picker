@@ -146,17 +146,17 @@ two spots under **Known temperatures**. A third one shows how exact the result i
 rest is estimated from the brightness, so some apps' photos will be further off than
 others.
 
-## iPhone and iPad
+## Phones and tablets
 
 <img src="docs/images/phone.png" width="260" align="right" alt="The app on a phone, with two spots compared">
 
-The app also runs on iPhone and iPad, to read photos from the phone app. There is no
-download yet: you need a Mac with Xcode to [build it](CONTRIBUTING.md#build-the-apps).
-So far it has been tried only in Apple's simulator.
+The app also runs on iPhone, iPad and Android 11 or newer, to read photos from the
+phone app and from handheld cameras. There is no download yet: you need to [build
+it](CONTRIBUTING.md#build-the-apps). So far it has been tried only in Apple's simulator
+and on a virtual Android phone.
 
-iPhones do not let apps use this camera over USB, so it cannot take photos there.
-
-Android is planned.
+It cannot take photos there. iPhones do not let apps use this camera over USB, and on
+Android the app does not do it yet.
 
 <br clear="right">
 

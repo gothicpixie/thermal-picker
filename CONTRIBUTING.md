@@ -41,7 +41,7 @@ for every pull request. With the camera plugged in, this tests that too:
 | `src/camera.rs`, `src/camera/`, `src/camera_photo.rs` | The camera, and photos taken with it |
 | `src/model.rs`, `assets/cameras/` | What the app knows about each camera |
 | `src/numbers.rs`, `src/known.rs`, `src/grey_photo.rs` | New cameras and photos from other apps, and the temperatures someone typed for them |
-| `src/system/` | What differs between computers and iPhones |
+| `src/system/`, `android/` | What differs between computers, iPhones and Android |
 | `tools/` | Building the apps, icons and test photos |
 
 [How it works](docs/how-it-works.md) explains where the temperatures come from. If
@@ -55,10 +55,16 @@ in `tests/saved`. Keep real photos out of the repository:
     tools/package.sh mac              # dist/Thermal Picker.app
     tools/package.sh windows          # dist/Thermal Picker.exe
     tools/package.sh ios-simulator    # dist/ios-simulator/Thermal Picker.app
+    tools/package.sh android          # dist/Thermal Picker.apk
 
 Building for Windows on a Mac needs `brew install mingw-w64` and
 `rustup target add x86_64-pc-windows-gnu`. Building for iPhone needs Xcode and
 `rustup target add aarch64-apple-ios-sim`.
+
+Building for Android needs Java 17 or newer, `rustup target add aarch64-linux-android`,
+and from Android's SDK the packages `platforms;android-36`, `build-tools;36.1.0` and an
+`ndk`. Set `ANDROID_HOME` to the folder they are in. The app is signed with a key made on
+your computer, which is fine for trying it out: `adb install "dist/Thermal Picker.apk"`.
 
 ## Make a release
 
