@@ -1,6 +1,6 @@
 //! What the app asks of the computer or phone it runs on.
 
-#[cfg(any(phone, test))]
+#[cfg(any(phone, all(test, unix)))]
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -33,7 +33,7 @@ pub type Deliver = Box<dyn Fn(Result<Chosen, String>) + Send>;
 /// Makes a folder in `all` for files to share, and removes those older than a day.
 /// Every export has its own: the app that gets the files may read them only later,
 /// and must not find those of another export in their place.
-#[cfg(any(phone, test))]
+#[cfg(any(phone, all(test, unix)))]
 fn new_folder_in(all: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(all)?;
     let now = SystemTime::now();
@@ -50,7 +50,8 @@ fn new_folder_in(all: &Path) -> io::Result<PathBuf> {
     Ok(new)
 }
 
-#[cfg(test)]
+// Windows does not let the test change the date of a folder.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
