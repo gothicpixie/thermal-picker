@@ -283,24 +283,27 @@ impl OpenPhoto {
         if !self.brightness.take_change() {
             return;
         }
-        let picture = match self.brightness.draw() {
-            // Quick to make. The difference hardly shows while it changes.
-            Some(brightness) if self.brightness.is_being_dragged() => {
-                let sides = [self.size.columns, self.size.rows];
-                Arc::new(ColorImage::from_gray(sides, &brightness))
-            }
-            Some(brightness) => {
-                let picture = enlarged(brightness, self.size).into_luma8();
-                let sides = [picture.width() as usize, picture.height() as usize];
-                Arc::new(ColorImage::from_gray(sides, picture.as_raw()))
-            }
-            None => self.automatic.clone(),
-        };
+        let picture = self.draw(self.brightness.is_being_dragged());
         if !Arc::ptr_eq(&picture, &self.picture) {
             self.picture = picture;
             let show = egui::TextureOptions::LINEAR;
             self.texture.set(self.picture.clone(), show);
         }
+    }
+
+    /// The picture with the brightness as it is set now. A quick one is small. That
+    /// hardly shows while it changes.
+    fn draw(&self, quick: bool) -> Arc<ColorImage> {
+        let Some(brightness) = self.brightness.draw() else {
+            return self.automatic.clone();
+        };
+        if quick {
+            let sides = [self.size.columns, self.size.rows];
+            return Arc::new(ColorImage::from_gray(sides, &brightness));
+        }
+        let picture = enlarged(brightness, self.size).into_luma8();
+        let sides = [picture.width() as usize, picture.height() as usize];
+        Arc::new(ColorImage::from_gray(sides, picture.as_raw()))
     }
 
     /// Passes on what was found out about the camera that took this photo.
@@ -563,10 +566,14 @@ impl OpenPhoto {
         const PIXELS: f32 = 2560.0;
         let room = Rect::from_min_size(Pos2::ZERO, vec2(LONGEST, LONGEST));
         let size = view::fit(room, self.size).size();
+        let picture = match self.brightness.is_being_dragged() {
+            true => self.draw(false),
+            false => self.picture.clone(),
+        };
         canvas::draw(size, PIXELS / LONGEST, |ui| {
             let area = Rect::from_min_size(Pos2::ZERO, size);
             let options = egui::TextureOptions::LINEAR;
-            let texture = ui.load_texture("photo", self.picture.clone(), options);
+            let texture = ui.load_texture("photo", picture.clone(), options);
             let painter = ui.painter_at(area);
             view::draw_photo(&painter, area, texture.id(), 0.0);
             self.draw_marks(&painter, View::new(area, self.size, false), unit);

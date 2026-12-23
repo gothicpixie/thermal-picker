@@ -174,7 +174,7 @@ impl Brightness {
         let size = vec2(ui.available_width(), BARS + 2.0 * KNOB + 6.0);
         let (area, _) = ui.allocate_exact_size(size, Sense::hover());
         let across = area.left() + KNOB + 1.0..=area.right() - KNOB - 1.0;
-        if across.is_empty() {
+        if across.start() >= across.end() {
             return;
         }
         let axis = match &self.drag {

@@ -1163,6 +1163,23 @@ fn the_brightness_can_be_dragged() {
     let bright = brightness(&mut window, &folder, 0.75, 0.3);
     assert!((100..160).contains(&bright), "{bright}");
 
+    // An export with the keyboard does not wait for the end of a drag.
+    let from = place(&window, "White handle");
+    window.hover_at(from);
+    window.drag_at(from);
+    window.run();
+    window.hover_at(from - vec2(20.0, 0.0));
+    window.run();
+    let export = |window: &mut Harness<App>| {
+        window.state_mut().export_to(&folder.join("drag.png"));
+        image::open(folder.join("drag.png")).unwrap()
+    };
+    let during = export(&mut window);
+    window.drop_at(from - vec2(20.0, 0.0));
+    window.run();
+    assert!(during == export(&mut window));
+    pull(&mut window, "White handle", 20.0);
+
     // They never pass each other, and can be pulled apart again.
     pull(&mut window, "White handle", -width * 2.0);
     let [black, white] = numbers(&window);
