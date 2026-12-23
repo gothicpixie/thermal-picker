@@ -77,10 +77,13 @@ pictures:
    small or unusually tall pictures, but never one that also offers large ones.
 2. **Where.** The temperatures are in one half of a tall picture, or fill a small
    one. Read the right way around, they change little from one pixel to the next.
-   Ordinary pictures do not look like that.
+   In ordinary pictures, every second byte is a colour instead.
 3. **Which unit.** Cameras send steps of 1/10, 1/16, 1/64 or 1/100 K. With only one
    of these is a normal view between -30 and 100 °C. If none fits, the numbers are
    not in degrees, and it takes two known temperatures to turn them into some.
+
+A camera that sends the same picture in the same unit as the HT-203H is taken for
+one, so the app shows that name.
 
 Five pictures in a row have to give the same answer. It stays a guess until someone
 types a temperature they know. [`src/known.rs`](../src/known.rs) then compares: up to

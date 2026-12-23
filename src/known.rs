@@ -80,20 +80,15 @@ pub fn settle(
     }
     let lowest = places.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
     let highest = places.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
-    if highest - lowest < APART {
-        let furthest = scale.and_then(|scale| {
-            let place = places
-                .iter()
-                .max_by(|a, b| off(scale, a).total_cmp(&off(scale, b)));
-            place.map(|&(number, typed)| Verdict::Disagrees {
+    // Converting 18 °F gives a little less than 10 °C.
+    if highest - lowest < APART - 0.01 {
+        let verdict = match (scale, places) {
+            (Some(scale), &[(number, typed)]) => Verdict::Disagrees {
                 typed,
                 reads: scale.celsius(number),
-            })
-        });
-        let verdict = match furthest {
-            Some(disagrees) => disagrees,
-            None if places.len() == 1 => Verdict::OneMore,
-            None => Verdict::TooClose,
+            },
+            (None, [_]) => Verdict::OneMore,
+            _ => Verdict::TooClose,
         };
         return (scale, verdict);
     }
@@ -153,6 +148,19 @@ mod tests {
             panic!("{verdict:?}");
         };
         assert!(scale == GUESS && typed == 33.0 && (reads - 60.0).abs() < 0.01);
+        // A second one says more, but not if it is as warm as the first.
+        let close = [(number(60.0), 33.0), (number(60.0), 34.0)];
+        assert_eq!(settle(GUESS, &close), (GUESS, Verdict::TooClose));
+    }
+
+    #[test]
+    fn places_exactly_far_enough_apart_give_a_scale() {
+        for (low, unit, apart) in [(79.0, Unit::Fahrenheit, 18.0), (22.1, Unit::Celsius, 10.0)] {
+            let celsius = |t: f32| unit.convert(t, Unit::Celsius);
+            let places = [low, low + apart].map(|t| (celsius(t) * 31.0 + 7000.0, celsius(t)));
+            let verdict = settle(None, false, &places, false).1;
+            assert!(matches!(verdict, Verdict::NewScale { .. }), "{verdict:?}");
+        }
     }
 
     #[test]

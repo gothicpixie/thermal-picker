@@ -5,6 +5,7 @@
 use std::io;
 use std::sync::Arc;
 
+use crate::camera::likely_scale;
 use crate::camera_photo::Measured;
 use crate::grey_photo::GreyPhoto;
 use crate::known::{APART, Known, Verdict, settle};
@@ -194,7 +195,15 @@ impl Numbers {
             News::Places if camera.now.confirmed => cameras.remember(camera.now.clone()),
             News::Places => cameras.forget(&camera.now),
             News::Forget => {
+                // The photo was taken with what is to be forgotten.
+                let scale = if camera.own.confirmed {
+                    let raw = self.values.iter().flatten().map(|&value| value as u16);
+                    likely_scale(&raw.collect::<Vec<_>>(), self.size.columns)
+                } else {
+                    camera.own.scale
+                };
                 camera.own = Arc::new(Model {
+                    scale,
                     confirmed: false,
                     ..(*camera.own).clone()
                 });
@@ -374,8 +383,12 @@ mod tests {
     const ROOM: (usize, usize) = (3, 3);
     const HOT: (usize, usize) = (30, 20);
 
-    /// 20 °C, and 80 °C on the right, in steps of 1/50 K.
     fn new_camera(scale: Option<Scale>) -> Measured {
+        with_steps(50.0, scale)
+    }
+
+    /// 20 °C, and 80 °C on the right.
+    fn with_steps(steps: f32, scale: Option<Scale>) -> Measured {
         let model = Arc::new(Model {
             name: "New".into(),
             device: Some("New".into()),
@@ -388,7 +401,7 @@ mod tests {
             confirmed: false,
         });
         let celsius = |i: usize| if i % 40 < 20 { 20.0 } else { 80.0 };
-        let number = |i| ((celsius(i) + 273.15) * 50.0) as u16;
+        let number = |i| ((celsius(i) + 273.15) * steps) as u16;
         let raw = (0..model.size.pixels()).map(number).collect();
         Measured { model, raw }
     }
@@ -437,6 +450,25 @@ mod tests {
         let third = Numbers::from_camera(new_camera(None), &again);
         assert!(third.temperatures().is_none());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_photo_taken_with_a_wrong_scale_can_forget_it() {
+        let (_, cameras) = cameras("wrong");
+        let wrong = Scale {
+            steps_per_degree: 30.0,
+            celsius_at_zero: -500.0,
+        };
+        for (steps, likely) in [(50.0, None), (64.0, Some(Scale::kelvin(64.0)))] {
+            let mut photo = with_steps(steps, Some(wrong));
+            Arc::make_mut(&mut photo.model).confirmed = true;
+            let mut numbers = Numbers::from_camera(photo, &cameras);
+            assert!(numbers.is_settled() && numbers.scale == Some(wrong));
+            numbers.forget();
+            numbers.teach(&cameras).unwrap();
+            assert_eq!(numbers.scale, likely);
+            assert!(!numbers.is_settled() && !numbers.is_remembered());
+        }
     }
 
     #[test]

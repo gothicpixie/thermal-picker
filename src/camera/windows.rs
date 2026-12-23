@@ -79,6 +79,7 @@ struct Plugged {
 /// Opens the camera that the feed chooses. The others are closed again.
 fn open(feed: &Feed) -> Result<Option<(IMFSourceReader, Size)>> {
     let (mut plugged, mut offers) = (Vec::new(), Vec::new());
+    let mut denied = None;
     for device in devices()? {
         match look_at(&device) {
             Ok(found) => {
@@ -88,13 +89,13 @@ fn open(feed: &Feed) -> Result<Option<(IMFSourceReader, Size)>> {
                 });
                 plugged.push(found);
             }
-            Err(error) if error.code() == E_ACCESSDENIED => return Err(error),
+            Err(error) if error.code() == E_ACCESSDENIED => denied = Some(error),
             // Another webcam that is broken or in use must not get in the way.
             Err(_) => {}
         }
     }
     let Some((i, size)) = feed.choose(&offers) else {
-        return Ok(None);
+        return denied.map_or(Ok(None), Err);
     };
     let Plugged { reader, formats } = plugged.swap_remove(i);
     let Some((_, format)) = formats.into_iter().find(|format| format.0 == size) else {

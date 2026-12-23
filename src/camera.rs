@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::model::{Model, Remembered, built_in};
+use crate::model::{LARGEST, Model, Remembered, built_in};
 use crate::temperatures::{Reading, Size, Temperatures, Unit};
 
 use recognise::{Answer, Recogniser};
@@ -22,6 +22,7 @@ mod platform;
 mod platform;
 #[path = "camera/recognise.rs"]
 mod recognise;
+pub(crate) use recognise::likely_scale;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     pub fn run(_: &super::Feed) -> Result<(), super::CameraError> {
@@ -68,19 +69,12 @@ impl Frame {
         })
     }
 
-    /// The differences between pixels beside each other.
-    fn steps(&self) -> Vec<u16> {
-        let rows = self.raw.chunks(self.model.size.columns);
-        rows.flat_map(|row| row.windows(2).map(|pair| pair[0].abs_diff(pair[1])))
-            .collect()
-    }
-
     /// Just after it starts, a camera may send a black picture or noise.
     fn is_picture(&self) -> bool {
         if self.brightness.iter().all(|b| *b == self.brightness[0]) {
             return false;
         }
-        let mut steps = self.steps();
+        let mut steps = steps(&self.raw, self.model.size.columns);
         let middle = steps.len() / 2;
         let median = f32::from(*steps.select_nth_unstable(middle).1);
         match self.model.scale {
@@ -106,6 +100,13 @@ impl Frame {
             Vec::new(),
         ))
     }
+}
+
+/// The differences between pixels beside each other.
+fn steps(raw: &[u16], columns: usize) -> Vec<u16> {
+    let rows = raw.chunks(columns);
+    rows.flat_map(|row| row.windows(2).map(|pair| pair[0].abs_diff(pair[1])))
+        .collect()
 }
 
 /// A white hot picture from the temperatures alone. The most extreme pixels do
@@ -260,6 +261,8 @@ struct Shared {
 struct Source {
     /// Everything that was chosen so far.
     tried: Vec<(String, Size)>,
+    /// Cameras that did not start.
+    broken: Vec<String>,
     recogniser: Option<Recogniser>,
     model: Option<Arc<Model>>,
     warm_up: WarmUp,
@@ -278,7 +281,8 @@ impl Feed {
         let mut source = lock(&self.shared.source);
         let is_new = |device: &str, size: Size| {
             let tried = source.tried.iter();
-            !tried.into_iter().any(|t| t.0 == device && t.1 == size)
+            let is_broken = source.broken.iter().any(|broken| broken == device);
+            !is_broken && !tried.into_iter().any(|t| t.0 == device && t.1 == size)
         };
         let rank = |offer: &Offer, size: Size| {
             if self.cameras.has(&offer.device, size) {
@@ -300,6 +304,7 @@ impl Feed {
         tried.push((device.clone(), size));
         *source = Source {
             tried,
+            broken: std::mem::take(&mut source.broken),
             recogniser: Some(Recogniser::new(device, size)),
             ..Source::default()
         };
@@ -320,7 +325,11 @@ impl Feed {
         if source.model.is_none() {
             match source.recogniser.as_mut()?.look(data, stride) {
                 Answer::Found(model) => source.model = Some(model),
-                Answer::GivenUp => source.is_wrong = true,
+                Answer::GivenUp => {
+                    // More pictures may come before the driver stops.
+                    source.recogniser = None;
+                    source.is_wrong = true;
+                }
                 Answer::NotYet => {}
             }
         }
@@ -346,31 +355,43 @@ impl Feed {
 
     /// Runs the driver for one camera after another, until one is right.
     fn run(&self, driver: &Driver) -> Result<(), CameraError> {
+        // What was wrong with the likeliest camera.
+        let mut problem = None;
         loop {
+            let tried = lock(&self.shared.source).tried.len();
             let result = driver(self);
             if self.is_dropped() {
                 return Ok(());
             }
-            let source = lock(&self.shared.source);
-            let last = source.tried.last();
-            match (result, last) {
-                (Ok(()), Some(_)) if source.is_wrong => {}
-                (Err(CameraError::NotFound), Some((device, _))) if source.is_wrong => {
-                    return Err(CameraError::Unreadable(device.clone()));
+            let mut source = lock(&self.shared.source);
+            let is_wrong = std::mem::take(&mut source.is_wrong);
+            let chosen = source.tried.get(tried).map(|(device, _)| device.clone());
+            let error = match (result, chosen) {
+                (Ok(()), Some(device)) if is_wrong => CameraError::Unreadable(device),
+                (Err(CameraError::NotFound), None) => {
+                    return Err(problem.unwrap_or(CameraError::NotFound));
+                }
+                (Err(CameraError::NotAllowed), _) => return Err(CameraError::NotAllowed),
+                // Another one may still work.
+                (Err(error), Some(device)) if source.model.is_none() => {
+                    source.broken.push(device);
+                    error
                 }
                 (result, _) => return result,
-            }
+            };
+            problem.get_or_insert(error);
         }
     }
 }
 
 /// Whether this might hold temperatures. Ordinary webcams send wide pictures and
-/// also offer large ones.
+/// also offer large ones. So do phones, along with tall ones.
 fn is_unusual(offer: &Offer, size: Size) -> bool {
-    let is_small = |size: &Size| size.columns <= 400;
-    let is_tall = size.rows > size.columns && size.columns <= 640;
-    let is_possible = size.columns >= 32 && size.rows >= 24;
-    is_possible && (is_tall || offer.sizes.iter().all(is_small))
+    let widest = offer.sizes.iter().map(|size| size.columns).max();
+    let widest = widest.unwrap_or_default();
+    let is_tall = size.rows > size.columns;
+    let is_possible = size.columns >= 32 && (24..=LARGEST).contains(&size.rows);
+    is_possible && (widest <= 400 || is_tall && widest <= 640)
 }
 
 /// A running camera. Dropping it switches the camera off.
@@ -597,7 +618,8 @@ mod tests {
         let feed = feed(Arc::new(cameras));
         let offers = [
             offer("Webcam", &[(1280, 720), (640, 480), (320, 240), (160, 120)]),
-            offer("Phone", &[(1080, 1920), (720, 1280)]),
+            offer("Phone", &[(1080, 1920), (720, 1280), (480, 640)]),
+            offer("Endless", &[(64, 5000)]),
             offer("New", &[(384, 288), (384, 584)]),
             offer("USB Camera", &[(256, 192), (256, 384)]),
             offer("Known", &[(160, 240)]),
@@ -619,26 +641,60 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    /// Two cameras are plugged in. The first is not thermal after all.
-    #[test]
-    fn the_next_camera_is_tried_if_one_is_not_thermal() {
+    /// It sends 40 x 60 pixels.
+    fn small_camera() -> Made {
         let (zero, steps) = kelvin(10.0);
-        let made = Made {
-            sends: Size::new(160, 240),
-            size: Size::new(160, 120),
+        Made {
+            sends: Size::new(40, 60),
+            size: Size::new(40, 30),
             picture: Some(0),
-            temperatures: 120,
+            temperatures: 30,
             big_endian: false,
             zero,
             steps,
-        };
-        for has_other in [true, false] {
+        }
+    }
+
+    #[test]
+    fn a_camera_that_was_given_up_stays_so() {
+        let made = small_camera();
+        let feed = feed(nothing());
+        feed.choose(&[offer("New", &[(40, 60)])]).unwrap();
+        let black = vec![0; 4800];
+        let mut count = 0;
+        while feed.is_wanted() {
+            // The last ones look right, but there are too few.
+            let is_right = count >= recognise::PATIENCE - 4;
+            let data = if is_right { &made.frame(0) } else { &black };
+            feed.receive(data, 80);
+            count += 1;
+        }
+        // One more was on its way.
+        feed.receive(&made.frame(0), 80);
+        assert_eq!(*lock(&feed.shared.latest), Ok(None));
+    }
+
+    /// Two cameras are plugged in, and the first is no use.
+    #[test]
+    fn the_next_camera_is_tried_if_one_is_no_use() {
+        let made = small_camera();
+        let busy = CameraError::Failed("in use".into());
+        let not_thermal = CameraError::Unreadable("First".into());
+        for (is_busy, has_other) in [(true, true), (true, false), (false, true), (false, false)] {
+            let tried = Arc::new(Mutex::new(Vec::new()));
+            let (seen, error) = (tried.clone(), busy.clone());
             let driver: Driver = Arc::new(move |feed| {
-                let mut offers = vec![offer("Tall webcam", &[(48, 64)])];
+                // The system may ask for permission before anything is chosen.
+                assert!(feed.is_wanted());
+                let mut offers = vec![offer("First", &[(48, 64), (48, 66)])];
                 if has_other {
-                    offers.push(offer("Other", &[(160, 240)]));
+                    offers.push(offer("Other", &[(40, 60)]));
                 }
                 let (i, size) = feed.choose(&offers).ok_or(CameraError::NotFound)?;
+                lock(&seen).push(i);
+                if i == 0 && is_busy {
+                    return Err(error.clone());
+                }
                 let mut count = 0;
                 while feed.is_wanted() {
                     match i {
@@ -655,14 +711,33 @@ mod tests {
             });
             woken.recv_timeout(WAIT).unwrap();
             let news = camera.take_latest();
+            // A camera that does not start is not tried with its other pictures.
+            let mut expected = vec![0; if is_busy { 1 } else { 2 }];
+            expected.extend(has_other.then_some(1));
+            assert_eq!(*lock(&tried), expected);
             if !has_other {
-                let error = CameraError::Unreadable("Tall webcam".into());
-                assert_eq!(news, Err(error));
+                let error = if is_busy { &busy } else { &not_thermal };
+                assert_eq!(news.as_ref(), Err(error));
                 continue;
             }
             let model = news.unwrap().unwrap().frame.model;
             assert_eq!((model.name.as_str(), model.confirmed), ("Other", false));
             assert_eq!(model.scale, Some(Scale::kelvin(10.0)));
+        }
+    }
+
+    #[test]
+    fn a_system_that_refuses_ends_the_search() {
+        let refused = [CameraError::NotAllowed, CameraError::Failed("no".into())];
+        for (error, chooses) in [(&refused[0], true), (&refused[1], false)] {
+            let answer = error.clone();
+            let driver: Driver = Arc::new(move |feed| {
+                if chooses {
+                    feed.choose(&[offer("New", &[(40, 60)])]);
+                }
+                Err(answer.clone())
+            });
+            assert_eq!(feed(nothing()).run(&driver).as_ref(), Err(error));
         }
     }
 }

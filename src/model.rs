@@ -14,12 +14,13 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use crate::temperatures::Size;
+use crate::work::name_for;
 
 /// To add a camera, put its file here.
 const BUILT_IN: [&str; 1] = [include_str!("../assets/cameras/hti-ht-203h.json")];
 
 /// No camera of this kind has anywhere near as many pixels in a row or column.
-const LARGEST: usize = 4096;
+pub const LARGEST: usize = 4096;
 
 /// Turns the numbers a camera sends into degrees.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,7 +42,8 @@ impl Scale {
     }
 
     fn is_sound(self) -> bool {
-        self.steps_per_degree.is_normal() && self.celsius_at_zero.is_finite()
+        let ends = [0, u16::MAX].map(|number| self.celsius(f32::from(number)));
+        self.steps_per_degree.is_normal() && ends.into_iter().all(f32::is_finite)
     }
 }
 
@@ -81,15 +83,18 @@ impl Model {
             && is_inside(self.temperature_row)
             && self.picture_row.is_none_or(is_inside)
             && self.scale.is_none_or(Scale::is_sound)
+            && (self.scale.is_some() || !self.confirmed)
     }
 
     /// Whether both send the same kind of picture, whatever its scale.
     pub fn is_laid_out_like(&self, other: &Self) -> bool {
-        let layout = |model: &Self| {
-            let rows = (model.picture_row, model.temperature_row);
-            (model.sends, model.size, rows, model.big_endian)
-        };
-        layout(self) == layout(other)
+        self.layout() == other.layout()
+    }
+
+    fn layout(&self) -> (Size, Size, Option<usize>, usize, bool) {
+        let Self { sends, size, .. } = *self;
+        let (picture, temperatures) = (self.picture_row, self.temperature_row);
+        (sends, size, picture, temperatures, self.big_endian)
     }
 
     pub fn is_built_in(&self) -> bool {
@@ -113,7 +118,7 @@ pub fn built_in() -> &'static [Arc<Model>] {
 /// The cameras this computer got to know, each in a file of its own.
 pub struct Remembered {
     folder: PathBuf,
-    models: Mutex<Vec<Arc<Model>>>,
+    models: Mutex<Vec<(PathBuf, Arc<Model>)>>,
 }
 
 impl Remembered {
@@ -123,40 +128,55 @@ impl Remembered {
         let is_json = |path: &PathBuf| path.extension().is_some_and(|e| e == "json");
         let mut paths: Vec<PathBuf> = files.map(|file| file.path()).filter(is_json).collect();
         paths.sort();
-        let read = |path: PathBuf| serde_json::from_slice(&fs::read(path).ok()?).ok();
-        let models = paths.into_iter().filter_map(read);
-        let models = models.filter(Model::is_sound).map(Arc::new).collect();
+        let read = |path: PathBuf| {
+            let model: Model = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+            model.is_sound().then(|| (path, Arc::new(model)))
+        };
+        let models = paths.into_iter().filter_map(read).collect();
         Self {
             folder,
             models: Mutex::new(models),
         }
     }
 
-    fn models(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Model>>> {
+    fn models(&self) -> std::sync::MutexGuard<'_, Vec<(PathBuf, Arc<Model>)>> {
         self.models.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What is known about this camera by now.
     pub fn newest(&self, model: &Arc<Model>) -> Arc<Model> {
-        if model.confirmed {
+        if model.is_built_in() {
             return model.clone();
         }
         let models = self.models();
-        let found = models.iter().find(|known| is_same_camera(known, model));
+        let mut models = models.iter().map(|(_, known)| known);
+        let found = models.find(|known| is_same_camera(known, model));
         found.unwrap_or(model).clone()
     }
 
     pub fn has(&self, device: &str, sends: Size) -> bool {
-        let is_it = |m: &Arc<Model>| m.device.as_deref() == Some(device) && m.sends == sends;
-        self.models().iter().any(is_it)
+        let is_it = |m: &Model| m.device.as_deref() == Some(device) && m.sends == sends;
+        self.models().iter().any(|(_, known)| is_it(known))
     }
 
-    /// Takes the place of what was known about the same camera before.
+    /// Takes the place of what was known about the same camera before. If it
+    /// cannot be saved, it still holds until the app is closed.
     pub fn remember(&self, model: Arc<Model>) -> io::Result<()> {
         let text = serde_json::to_vec_pretty(&*model)?;
-        let file = self.file(&model);
-        self.models().retain(|known| !is_same_camera(known, &model));
-        self.models().push(model);
+        let mut models = self.models();
+        let known = models.iter_mut();
+        let file = match known.into_iter().find(|(_, m)| is_same_camera(m, &model)) {
+            Some((file, known)) => {
+                *known = model;
+                file.clone()
+            }
+            None => {
+                let file = self.file(&model);
+                models.push((file.clone(), model));
+                file
+            }
+        };
+        drop(models);
         fs::create_dir_all(&self.folder)?;
         let unfinished = file.with_extension("new");
         fs::write(&unfinished, text)?;
@@ -164,23 +184,27 @@ impl Remembered {
     }
 
     pub fn forget(&self, model: &Model) -> io::Result<()> {
-        self.models().retain(|known| !is_same_camera(known, model));
-        match fs::remove_file(self.file(model)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        let mut models = self.models();
+        let forgotten = models.extract_if(.., |(_, known)| is_same_camera(known, model));
+        let mut result = Ok(());
+        for (file, _) in forgotten {
+            match fs::remove_file(file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => result = Err(error),
+                _ => {}
+            }
         }
+        result
     }
 
-    /// The name has only letters, digits and dashes, so it is fine anywhere.
+    /// The name has only letters, digits and dashes, so it is fine anywhere. Its
+    /// end is different for every camera.
     fn file(&self, model: &Model) -> PathBuf {
         let device = model.device.as_deref().unwrap_or_default();
         let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
-        let device: String = device.chars().map(plain).take(60).collect();
-        let Size { columns, rows } = model.sends;
-        let start = model.temperature_row;
-        let order = if model.big_endian { "-big" } else { "" };
-        let name = format!("{device}-{columns}x{rows}-{start}{order}.json");
-        self.folder.join(name)
+        let start: String = device.chars().map(plain).take(60).collect();
+        let whole = format!("{device:?} {:?}", model.layout());
+        let end = name_for(whole.as_bytes());
+        self.folder.join(format!("{start}-{end}.json"))
     }
 }
 
@@ -259,6 +283,62 @@ mod tests {
     }
 
     #[test]
+    fn similar_cameras_have_files_of_their_own() {
+        let folder = std::env::temp_dir().join(format!("thermal-similar-{}", std::process::id()));
+        let cameras = Remembered::load(folder.clone());
+        let camera = |device: &str, picture_row| {
+            Arc::new(Model {
+                device: Some(device.into()),
+                picture_row,
+                ..new_camera()
+            })
+        };
+        let all = [
+            camera("Camera A", None),
+            camera("Camera-A", None),
+            camera("Camera-A", Some(0)),
+        ];
+        for model in &all {
+            cameras.remember(model.clone()).unwrap();
+        }
+        cameras.forget(&all[1]).unwrap();
+        let left = Remembered::load(folder.clone());
+        assert_eq!(left.models().len(), 2);
+        assert!([0, 2].iter().all(
+            |&i| left.newest(&all[i]) == all[i] && left.models().iter().any(|m| m.1 == all[i])
+        ));
+
+        // A file that someone named themselves is used and forgotten as well.
+        let file = folder.join("mine.json");
+        fs::write(&file, serde_json::to_vec(&*all[1]).unwrap()).unwrap();
+        let again = Remembered::load(folder.clone());
+        again.remember(all[1].clone()).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+        again.forget(&all[1]).unwrap();
+        assert!(!file.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn photos_follow_what_was_found_out_later() {
+        let folder = std::env::temp_dir().join(format!("thermal-later-{}", std::process::id()));
+        let cameras = Remembered::load(folder.clone());
+        let confirmed = |steps| {
+            Arc::new(Model {
+                scale: Some(Scale::kelvin(steps)),
+                confirmed: true,
+                ..new_camera()
+            })
+        };
+        let (wrong, right) = (confirmed(10.0), confirmed(20.0));
+        assert_eq!(cameras.newest(&wrong), wrong);
+        cameras.remember(right.clone()).unwrap();
+        assert_eq!(cameras.newest(&wrong), right);
+        assert_eq!(cameras.newest(&Model::first()), Model::first());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn impossible_cameras_are_not_sound() {
         let change = |change: fn(&mut Model)| {
             let mut model = new_camera();
@@ -272,5 +352,7 @@ mod tests {
         assert!(!change(|m| m.size.columns = 255));
         assert!(!change(|m| m.sends.rows = usize::MAX));
         assert!(!change(|m| m.scale = Some(Scale::kelvin(0.0))));
+        assert!(!change(|m| m.scale = Some(Scale::kelvin(1e-37))));
+        assert!(!change(|m| m.confirmed = true)); // Without a scale.
     }
 }

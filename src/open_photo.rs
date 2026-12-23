@@ -14,7 +14,7 @@ use crate::camera_photo::Measured;
 use crate::canvas;
 use crate::grey_photo::GreyPhoto;
 use crate::known::Known;
-use crate::model::Remembered;
+use crate::model::{Model, Remembered};
 use crate::numbers::Numbers;
 use crate::photo::{HEIGHT, Photo, SIZE, WIDTH};
 use crate::temperatures::{Gradient, Limit, Pixel, Reading, Selection, Size, Temperatures, Unit};
@@ -120,26 +120,34 @@ impl OpenPhoto {
         cameras: &Remembered,
     ) -> Self {
         let size = measured.model.size;
+        let mut content = picture.as_raw().clone();
+        // Two pictures made from the temperatures can look the same although one
+        // is warmer. Version 0.5.0 only used the picture.
+        if *measured.model != *Model::first() {
+            content.extend(measured.raw.iter().flat_map(|raw| raw.to_le_bytes()));
+        }
+        let id = work::name_for(&content);
         let numbers = Numbers::from_camera(measured, cameras);
-        Self::with_numbers(ctx, name, picture, size, numbers)
+        Self::with_numbers(ctx, name, id, picture, size, numbers)
     }
 
     /// A white hot or black hot photo from anywhere else.
     pub fn from_elsewhere(ctx: &egui::Context, name: String, photo: &GreyPhoto) -> Self {
         let numbers = Numbers::from_photo(photo);
-        Self::with_numbers(ctx, name, &photo.picture, photo.size, numbers)
+        let id = work::name_for(photo.picture.as_raw());
+        Self::with_numbers(ctx, name, id, &photo.picture, photo.size, numbers)
     }
 
     fn with_numbers(
         ctx: &egui::Context,
         name: String,
+        id: String,
         picture: &RgbImage,
         size: Size,
         numbers: Numbers,
     ) -> Self {
         let sides = [picture.width() as usize, picture.height() as usize];
         let shown = ColorImage::from_rgb(sides, picture.as_raw());
-        let id = work::name_for(picture.as_raw());
         let source = Source::Numbers(Box::new(numbers));
         Self::new(ctx, name, id, shown, size, source)
     }
@@ -826,4 +834,32 @@ pub fn show(reading: Reading, unit: Unit) -> String {
 
 pub fn at_least(gradient: Gradient) -> &'static str {
     if gradient.at_least { "≥ " } else { "" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What someone typed for one photo must not turn up in another.
+    #[test]
+    fn photos_that_look_the_same_are_told_apart_by_their_temperatures() {
+        let folder = std::env::temp_dir().join("thermal-no-cameras");
+        let cameras = Remembered::load(folder);
+        let id = |model: &Arc<Model>, number: u16| {
+            let raw = vec![number; model.size.pixels()];
+            let model = model.clone();
+            let measured = Measured { model, raw };
+            let picture = RgbImage::new(4, 3);
+            let ctx = egui::Context::default();
+            OpenPhoto::from_camera(&ctx, String::new(), &picture, measured, &cameras).id
+        };
+        let first = Model::first();
+        let other = Arc::new(Model {
+            device: Some("Other".into()),
+            ..(*first).clone()
+        });
+        assert_ne!(id(&other, 19_000), id(&other, 20_000));
+        // Work saved by version 0.5.0 is found by the picture alone.
+        assert_eq!(id(&first, 19_000), work::name_for(&[0; 36]));
+    }
 }

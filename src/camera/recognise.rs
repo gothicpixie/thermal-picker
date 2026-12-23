@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use super::Frame;
+use super::{Frame, steps};
 use crate::model::{Model, Scale, built_in};
 use crate::temperatures::Size;
 
@@ -16,7 +16,7 @@ const STEPS: [f32; 4] = [10.0, 16.0, 64.0, 100.0];
 /// How many pictures have to give the same answer.
 const ENOUGH: u32 = 5;
 /// The HT-203H sends 190 black or noisy pictures before the first real one.
-const PATIENCE: u32 = 600;
+pub const PATIENCE: u32 = 600;
 
 /// Rows below the picture in which some cameras send other numbers.
 const EXTRA_ROWS: usize = 8;
@@ -62,6 +62,8 @@ impl Recogniser {
             if self.times >= ENOUGH {
                 return Answer::Found(found);
             }
+        } else {
+            self.likely = None;
         }
         if self.pictures >= PATIENCE {
             return Answer::GivenUp;
@@ -75,10 +77,14 @@ fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Mo
     let fits = |model: &&Arc<Model>| {
         let frame = Frame::read(model, data, stride);
         frame.is_some_and(|frame| {
+            let numbers = Numbers::of(&frame.raw, model.size.columns);
             // Another camera may send the same picture in other units.
-            let numbers = Numbers::of(&frame);
-            let is_right = |scale| numbers.is_possible(scale) && numbers.is_usual(scale);
-            frame.is_picture() && model.scale.is_some_and(is_right)
+            let is_right = |scale| {
+                let is_likely = numbers.is_usual(scale) || numbers.scale().is_none();
+                numbers.is_possible(scale) && is_likely
+            };
+            let is_new = numbers.highest > numbers.lowest && !is_video(&frame);
+            is_new && frame.is_picture() && model.scale.is_some_and(is_right)
         })
     };
     if let Some(model) = known.into_iter().find(fits) {
@@ -102,12 +108,11 @@ fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Mo
         };
         let read = |big_endian| {
             let frame = Frame::read(&model(big_endian), data, stride)?;
-            let numbers = Numbers::of(&frame);
+            let numbers = Numbers::of(&frame.raw, size.columns);
             Some((frame, numbers))
         };
         let (little, big) = (read(false)?, read(true)?);
-        // An ordinary picture: its second bytes are colours, and all grey.
-        if is_grey(&little.0) {
+        if is_video(&little.0) {
             continue;
         }
         let (frame, numbers) = if little.1.change <= big.1.change {
@@ -115,7 +120,7 @@ fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Mo
         } else {
             big
         };
-        let has_picture = picture_row.is_some_and(|row| is_video(sends, size, row, data, stride));
+        let has_picture = picture_row.is_some_and(|row| has_grey(sends, size, row, data, stride));
         let found = |scale| {
             Arc::new(Model {
                 picture_row: picture_row.filter(|_| has_picture),
@@ -126,7 +131,7 @@ fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Mo
         if let Some(scale) = numbers.scale() {
             return Some(found(Some(scale)));
         }
-        if without_scale.is_none() && numbers.are_smooth() && !has_even_colours(&frame) {
+        if without_scale.is_none() && numbers.are_smooth() && !has_even_colours(&frame, &numbers) {
             without_scale = Some(found(None));
         }
     }
@@ -153,7 +158,7 @@ fn layouts(sends: Size) -> Vec<(Option<usize>, usize, Size)> {
 }
 
 /// Whether an ordinary grey picture starts at this row.
-fn is_video(sends: Size, size: Size, row: usize, data: &[u8], stride: usize) -> bool {
+fn has_grey(sends: Size, size: Size, row: usize, data: &[u8], stride: usize) -> bool {
     let model = Model {
         sends,
         size,
@@ -165,21 +170,71 @@ fn is_video(sends: Size, size: Size, row: usize, data: &[u8], stride: usize) -> 
     Frame::read(&Arc::new(model), data, stride).is_some_and(|frame| is_grey(&frame))
 }
 
+/// Whether these are the pixels of an ordinary picture: a byte of brightness
+/// and a byte of colour each.
+fn is_video(frame: &Frame) -> bool {
+    is_grey(frame) || has_colours(frame)
+}
+
+/// The second byte of every pixel.
+fn second_bytes(frame: &Frame) -> Vec<u8> {
+    let i = usize::from(!frame.model.big_endian);
+    frame.raw.iter().map(|raw| raw.to_le_bytes()[i]).collect()
+}
+
 /// In a picture without colour, every second byte is about 128.
-fn is_grey(little_endian: &Frame) -> bool {
-    let raw = &little_endian.raw;
-    let grey = raw
-        .iter()
-        .filter(|raw| (raw.to_le_bytes()[1]).abs_diff(128) <= 6);
-    grey.count() * 20 > raw.len() * 19
+fn is_grey(frame: &Frame) -> bool {
+    let colours = second_bytes(frame);
+    let grey = colours.iter().filter(|byte| byte.abs_diff(128) <= 6);
+    grey.count() * 20 > colours.len() * 19 && !is_one_number(frame)
+}
+
+/// The second bytes belong to two kinds of colour in turn. So each is more like
+/// the one after the next than like the next.
+fn has_colours(frame: &Frame) -> bool {
+    let colours = second_bytes(frame);
+    let difference = |apart: usize| {
+        let rows = colours.chunks(frame.model.size.columns);
+        let pairs = rows.flat_map(|row| row.iter().zip(&row[apart..]));
+        pairs
+            .map(|(a, b)| usize::from(a.abs_diff(*b)))
+            .sum::<usize>()
+    };
+    let next = difference(1);
+    next > colours.len() * 2 && next > difference(2) * 2
+}
+
+/// Whether the two bytes of a pixel belong together. Then the first one starts
+/// over where the second one changes, and the whole number hardly does. Always
+/// `false` if the second one never changes.
+fn is_one_number(frame: &Frame) -> bool {
+    let number = |raw: u16| match frame.model.big_endian {
+        true => raw.swap_bytes(),
+        false => raw,
+    };
+    let (mut changes, mut small) = (0, 0);
+    for row in frame.raw.chunks(frame.model.size.columns) {
+        for pair in row.windows(2) {
+            let (a, b) = (number(pair[0]), number(pair[1]));
+            changes += usize::from(a >> 8 != b >> 8);
+            small += usize::from(a >> 8 != b >> 8 && a.abs_diff(b) < 128);
+        }
+    }
+    changes * 500 > frame.raw.len() && small * 2 > changes
 }
 
 /// The byte that counts less takes every value in temperatures, but colours are
-/// mostly close to grey.
-fn has_even_colours(frame: &Frame) -> bool {
+/// mostly close to grey. Says nothing about a view that is all the same.
+fn has_even_colours(frame: &Frame, numbers: &Numbers) -> bool {
     let low = frame.raw.iter().map(|raw| *raw as u8);
     let close = low.filter(|byte| byte.abs_diff(128) <= 40).count();
-    close * 10 > frame.raw.len() * 6
+    let is_varied = numbers.highest - numbers.lowest >= 512.0;
+    is_varied && close * 10 > frame.raw.len() * 6
+}
+
+/// What the numbers of a photo most likely mean, if nothing else is known.
+pub fn likely_scale(raw: &[u16], columns: usize) -> Option<Scale> {
+    Numbers::of(raw, columns).scale()
 }
 
 /// What the numbers of one picture are like.
@@ -195,11 +250,11 @@ struct Numbers {
 }
 
 impl Numbers {
-    fn of(frame: &Frame) -> Self {
-        let mut raw = frame.raw.clone();
+    fn of(raw: &[u16], columns: usize) -> Self {
+        let mut steps = steps(raw, columns);
+        let mut raw = raw.to_vec();
         raw.sort_unstable();
         let at = |share: usize| f32::from(raw[(raw.len() - 1) * share / 100]);
-        let mut steps = frame.steps();
         let sum: f64 = steps.iter().map(|&step| f64::from(step)).sum();
         let change = (sum / steps.len() as f64) as f32;
         let middle = steps.len() / 2;
@@ -395,14 +450,15 @@ pub(super) mod tests {
             Size::new(480, 640),
         ];
         for sends in sends {
-            for has_colour in [false, true] {
+            // Without noise, the brightness of most neighbours is the same.
+            for (has_colour, noise) in [(false, 5), (true, 5), (true, 1)] {
                 for i in (0..300).step_by(25) {
                     let pixel = |p: usize| {
                         let (x, y) = (p % sends.columns, p / sends.columns);
                         let wave = ((x + i) as f32 / 40.0).sin() + (y as f32 / 60.0).cos();
                         let colour = if has_colour { wave * 30.0 } else { 0.0 };
                         let side = if x % 2 == 0 { colour } else { -colour * 0.6 };
-                        let noise = (p * 7919 + i * 31) % 5;
+                        let noise = (p * 7919 + i * 31) % noise;
                         let brightness = (125.0 + wave * 50.0) as u8 + noise as u8;
                         [brightness, (128.0 + side) as u8]
                     };
@@ -412,6 +468,63 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn smooth_colours_are_not_temperatures() {
+        // Together, the bytes would be 35 °C in steps of 1/100 K.
+        let sends = Size::new(480, 640);
+        let pixel = |p: usize| {
+            let x = p % sends.columns;
+            [
+                90 + (x / 8) as u8,
+                if x.is_multiple_of(2) { 140 } else { 116 },
+            ]
+        };
+        let data: Vec<u8> = (0..sends.pixels()).flat_map(pixel).collect();
+        assert_eq!(guess("Webcam", sends, &data, sends.columns * 2), None);
+    }
+
+    /// A camera like the first one, whose view is warmer by this much.
+    fn warmer(steps: f32, by: f32) -> Made {
+        let (zero, steps) = kelvin(steps);
+        Made {
+            sends: Size::new(256, 384),
+            size: Size::new(256, 192),
+            picture: Some(0),
+            temperatures: 192,
+            big_endian: false,
+            zero: zero + by * steps,
+            steps,
+        }
+    }
+
+    #[test]
+    fn unusual_views_are_recognised() {
+        // The second bytes of these temperatures are like those of a grey picture.
+        let Answer::Found(found) = warmer(100.0, 30.0).recognised() else {
+            panic!();
+        };
+        assert_eq!(found.scale, Some(Scale::kelvin(100.0)));
+        // The night sky.
+        let sky = warmer(64.0, -65.0).recognised();
+        assert_eq!(sky, Answer::Found(Model::first()));
+    }
+
+    #[test]
+    fn only_answers_in_a_row_count() {
+        let made = warmer(64.0, 0.0);
+        let mut recogniser = Recogniser::new("New".into(), made.sends);
+        let mut look = |data: &[u8]| recogniser.look(data, 512);
+        let black = vec![0; made.sends.pixels() * 2];
+        for i in 0..20 {
+            let data = if i % 5 == 4 { &black } else { &made.frame(i) };
+            assert_eq!(look(data), Answer::NotYet);
+        }
+        for i in 0..4 {
+            assert_eq!(look(&made.frame(i)), Answer::NotYet);
+        }
+        assert_eq!(look(&made.frame(4)), Answer::Found(Model::first()));
     }
 
     #[test]
