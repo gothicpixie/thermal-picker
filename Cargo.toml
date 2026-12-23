@@ -40,6 +40,7 @@ eframe = { version = "0.35", default-features = false, features = [
     "wgpu",
 ] }
 jni = "0.22"
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"

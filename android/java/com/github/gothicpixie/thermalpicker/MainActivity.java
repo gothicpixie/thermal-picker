@@ -35,6 +35,9 @@ public class MainActivity extends NativeActivity {
     /** How many pixels are covered by the clock, the keyboard and so on. */
     private static native void covered(int left, int top, int right, int bottom);
 
+    /** The app sleeps while it is not in front. */
+    private static native void inFront(boolean is);
+
     // Android 14 and older still need to be told to show the app behind their bars.
     @SuppressWarnings("deprecation")
     @Override
@@ -51,6 +54,20 @@ public class MainActivity extends NativeActivity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBackPressed);
         }
+    }
+
+    // NativeActivity then waits for the Rust side, which has to know by that time.
+
+    @Override
+    protected void onResume() {
+        inFront(true);
+        super.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        inFront(false);
+        super.onPause();
     }
 
     /** Leaves the app as the home button does. Otherwise the open photo would be gone. */

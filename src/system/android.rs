@@ -1,15 +1,21 @@
 //! Android. Its other half is Java, in `android/java`.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use android_activity::AndroidApp;
 use eframe::egui::epaint::MarginF32;
+use eframe::{EframeWinitApplication, UserEvent};
 use jni::errors::{Error, LogErrorAndDefault};
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::refs::Global;
 use jni::{Env, EnvUnowned, JavaVM, jni_mangle, jni_sig, jni_str};
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::platform::android::EventLoopBuilderExtAndroid;
+use winit::window::WindowId;
 
 use super::{Chosen, Deliver};
 
@@ -19,6 +25,8 @@ static CHOOSING: Mutex<Choosing> = Mutex::new(Choosing::No);
 static CHANGED: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 /// How many pixels are covered at the left, top, right and bottom.
 static COVERED: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
+/// Whether the app is in front, with nothing on top of it.
+static IN_FRONT: AtomicBool = AtomicBool::new(false);
 
 /// Android may end the app while the file picker is shown. It then starts it
 /// again with the photo, which can be there before the app is ready for it.
@@ -39,6 +47,74 @@ fn android_main(app: AndroidApp) {
     let result = crate::run(options, None);
     // Android keeps the process, but a window can only be opened once in it.
     std::process::exit(i32::from(result.is_err()));
+}
+
+/// The same as eframe's, but the app sleeps while it is not in front.
+pub fn run_native(
+    name: &str,
+    mut options: eframe::NativeOptions,
+    open: eframe::AppCreator<'_>,
+) -> eframe::Result {
+    let mut event_loop = EventLoop::with_user_event();
+    if let Some(app) = options.android_app.take() {
+        event_loop.with_android_app(app);
+    }
+    let event_loop = event_loop.build()?;
+    let app = eframe::create_native(name, options, open, &event_loop);
+    event_loop.run_app(&mut Sleepy(app))?;
+    Ok(())
+}
+
+/// winit draws nothing while the app is not in front, but would go on asking
+/// what to draw as fast as it can. That empties the battery.
+struct Sleepy<'a>(EframeWinitApplication<'a>);
+
+impl ApplicationHandler<UserEvent> for Sleepy<'_> {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.about_to_wait(event_loop);
+        if !IN_FRONT.load(Ordering::Relaxed) {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
+    // The rest only passes everything on.
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.0.new_events(event_loop, cause);
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.resumed(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.0.user_event(event_loop, event);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        self.0.window_event(event_loop, id, event);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+        self.0.device_event(event_loop, id, event);
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.suspended(event_loop);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.exiting(event_loop);
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.memory_warning(event_loop);
+    }
+}
+
+#[jni_mangle("com.github.gothicpixie.thermalpicker.MainActivity", "inFront")]
+pub fn in_front(_: EnvUnowned, _: JClass, is_in_front: bool) {
+    IN_FRONT.store(is_in_front, Ordering::Relaxed);
 }
 
 fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

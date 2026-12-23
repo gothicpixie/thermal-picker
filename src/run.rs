@@ -37,7 +37,11 @@ pub fn run(options: eframe::NativeOptions, photo: Option<PathBuf>) -> eframe::Re
     }
     #[cfg(target_os = "ios")]
     crate::system::prepare_scene();
-    eframe::run_native(
+    #[cfg(target_os = "android")]
+    use crate::system::run_native;
+    #[cfg(not(target_os = "android"))]
+    use eframe::run_native;
+    run_native(
         "Thermal Picker",
         options,
         Box::new(move |cc| {
