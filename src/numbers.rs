@@ -299,6 +299,16 @@ impl Numbers {
         ))
     }
 
+    /// The temperature of every pixel in °C, and NaN where there is none. `None`
+    /// without a scale, and for photos that only have a brightness.
+    pub fn celsius(&self) -> Option<Vec<f32>> {
+        let scale = self
+            .scale
+            .filter(|_| !matches!(self.source, Source::Elsewhere(_)))?;
+        let celsius = |value: &Option<f32>| value.map_or(f32::NAN, |value| scale.celsius(value));
+        Some(self.values.iter().map(celsius).collect())
+    }
+
     /// How far the temperatures can be trusted.
     pub fn check(&self, unit: Unit) -> String {
         let degrees = |celsius: f32| {

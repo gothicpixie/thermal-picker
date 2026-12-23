@@ -10,7 +10,7 @@ use libblackbody::{PngThermogram, Thermogram, ThermogramTrait, TiffThermogram};
 use zip::ZipArchive;
 use zip::result::ZipResult;
 
-use crate::camera::white_hot;
+use crate::brightness::automatic;
 use crate::camera_photo::enlarged;
 use crate::temperatures::{POSSIBLE, Size};
 
@@ -75,7 +75,7 @@ impl SavedPhoto {
     pub fn picture(&self) -> RgbImage {
         let celsius = self.celsius.iter();
         let celsius: Vec<f32> = celsius.map(|t| t.unwrap_or(f32::NAN)).collect();
-        enlarged(white_hot(&celsius), self.size).to_rgb8()
+        enlarged(automatic(&celsius), self.size).to_rgb8()
     }
 }
 

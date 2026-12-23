@@ -10,7 +10,9 @@ use eframe::egui::{
 };
 use image::RgbImage;
 
-use crate::camera_photo::Measured;
+use crate::brightness::automatic;
+use crate::brightness_card::Brightness;
+use crate::camera_photo::{Measured, enlarged};
 use crate::canvas;
 use crate::grey_photo::GreyPhoto;
 use crate::known::Known;
@@ -38,7 +40,11 @@ pub struct OpenPhoto {
     /// Stays the same when the file is renamed.
     pub id: String,
     texture: egui::TextureHandle,
+    /// As it is shown now.
     picture: Arc<ColorImage>,
+    /// As it is shown unless someone sets the brightness.
+    automatic: Arc<ColorImage>,
+    pub brightness: Brightness,
     /// In pixels that can be picked, which are larger than those of the picture.
     pub size: Size,
     pub source: Source,
@@ -128,7 +134,14 @@ impl OpenPhoto {
             content.extend(measured.raw.iter().flat_map(|raw| raw.to_le_bytes()));
         }
         let id = work::name_for(&content);
+        // Without a picture from the camera, the one in the file was made for other
+        // programs. Its brightness rises evenly, which can hide a lot.
+        let own = measured.model.picture_row.is_none().then(|| {
+            let numbers: Vec<f32> = measured.raw.iter().map(|&raw| raw.into()).collect();
+            enlarged(automatic(&numbers), size).to_rgb8()
+        });
         let numbers = Numbers::from_camera(measured, cameras);
+        let picture = own.as_ref().unwrap_or(picture);
         Self::with_numbers(ctx, name, id, picture, size, numbers)
     }
 
@@ -180,7 +193,9 @@ impl OpenPhoto {
             path: None,
             id,
             texture: ctx.load_texture("photo", picture.clone(), show),
+            automatic: picture.clone(),
             picture,
+            brightness: Brightness::default(),
             size,
             source,
             temperatures: None,
@@ -209,6 +224,7 @@ impl OpenPhoto {
                 Source::Numbers(numbers) => numbers.known().to_vec(),
                 Source::Estimated { .. } => Vec::new(),
             },
+            brightness: self.brightness.chosen,
         }
     }
 
@@ -218,13 +234,14 @@ impl OpenPhoto {
             (Source::Numbers(numbers), _) => numbers.restore(work.known),
             _ => {}
         }
+        self.brightness.restore(work.brightness);
         self.spots = work.spots;
         self.boxes = work.boxes;
         self.selected = self.spots.last().map(|s| s.number).into_iter().collect();
     }
 
     pub fn is_being_dragged(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.brightness.is_being_dragged()
     }
 
     /// The unit to start showing readings in.
@@ -247,7 +264,9 @@ impl OpenPhoto {
             Source::Numbers(numbers) => {
                 if numbers.take_change() {
                     self.temperatures = numbers.temperatures();
+                    self.brightness.measured(numbers.celsius());
                 }
+                self.redraw();
                 return;
             }
         };
@@ -257,6 +276,26 @@ impl OpenPhoto {
             photo.temperatures(printed.unit, coldest, hottest, centre)
         });
         (self.temperatures, *trust) = found.unzip();
+    }
+
+    /// Call after the brightness may have changed.
+    pub fn redraw(&mut self) {
+        if !self.brightness.take_change() {
+            return;
+        }
+        let picture = match self.brightness.draw() {
+            Some(brightness) => {
+                let picture = enlarged(brightness, self.size).into_luma8();
+                let sides = [picture.width() as usize, picture.height() as usize];
+                Arc::new(ColorImage::from_gray(sides, picture.as_raw()))
+            }
+            None => self.automatic.clone(),
+        };
+        if !Arc::ptr_eq(&picture, &self.picture) {
+            self.picture = picture;
+            let show = egui::TextureOptions::LINEAR;
+            self.texture.set(self.picture.clone(), show);
+        }
     }
 
     /// Passes on what was found out about the camera that took this photo.
@@ -764,7 +803,10 @@ impl OpenPhoto {
     /// Where the temperatures come from and how far they can be trusted.
     pub fn notes(&self, unit: Unit) -> Vec<String> {
         match &self.source {
-            Source::Numbers(numbers) => vec![numbers.check(unit)],
+            Source::Numbers(numbers) => {
+                let picture = self.brightness.note(unit);
+                [numbers.check(unit)].into_iter().chain(picture).collect()
+            }
             Source::Estimated { .. } => {
                 let (Ok(check) | Err(check)) = self.check();
                 vec![ESTIMATED.into(), check]

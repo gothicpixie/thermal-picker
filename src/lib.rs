@@ -1,5 +1,7 @@
 mod aim;
 pub mod app;
+pub mod brightness;
+mod brightness_card;
 pub mod camera;
 pub mod camera_photo;
 mod canvas;

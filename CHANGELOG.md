@@ -1,5 +1,13 @@
 # Changes
 
+## Next version
+
+- Photos from handheld cameras show more. A cold sky no longer turns everything else
+  white.
+- Set the brightness yourself: choose which temperatures are black and white, to see small
+  differences between them. This works for all photos with a measured temperature for
+  every pixel.
+
 ## 0.6.0
 
 Works with more cameras, and opens photos from handheld ones.

@@ -830,8 +830,10 @@ fn take_photo(window: &mut Harness<App>, hint: &str) {
 
 /// The selected spot really is this warm.
 fn type_real_temperature(window: &mut Harness<App>, text: &str) {
-    let fields = window.query_all_by_role(Role::TextInput);
-    fields.last().unwrap().focus();
+    let names = [1, 2, 3].map(|number| format!("Real temperature of spot {number}"));
+    let mut names = names.iter();
+    let field = names.find_map(|name| window.query_by_role_and_label(Role::TextInput, name));
+    field.unwrap().focus();
     window.run();
     window.event(Event::Text(text.into()));
     window.run();
@@ -892,6 +894,7 @@ fn a_new_camera_without_degrees_learns_them_from_two_temperatures() {
     take_photo(&mut window, NEW_CAMERA);
     window.get_by_label_contains("does not say what its numbers are in degrees");
     assert!(window.query_by_label("Whole photo").is_none());
+    assert!(window.query_by_label("Brightness").is_none());
     window.get_by_label("Show in °C").click();
     window.run();
     let click = |window: &mut Harness<App>, column: f32| {
@@ -908,6 +911,7 @@ fn a_new_camera_without_degrees_learns_them_from_two_temperatures() {
     click(&mut window, 100.0);
     window.get_by_label("45.0 °C");
     window.get_by_label("Whole photo");
+    window.get_by_label("Brightness");
     drop(window);
 
     let mut window = window_in(&folder, camera.driver());
@@ -947,6 +951,8 @@ fn a_grey_photo_from_another_app_is_read_with_two_temperatures() {
             .any(|text| window.query_by_label(&text).is_some())
     };
     assert!(reads_50(&window));
+    // Its brightness is all there is to go by.
+    assert!(window.query_by_label("Brightness").is_none());
     window.state_mut().export_to(&folder.join("result"));
     let picture = image::open(folder.join("result.png")).unwrap();
     assert!(picture.height() == 2560 && picture.width().abs_diff(1920) < 3);
@@ -997,4 +1003,219 @@ fn a_photo_from_a_handheld_camera_needs_no_help() {
     std::fs::write(&other, b"\xca\xac and nothing else").unwrap();
     drop_file(&mut window, &other);
     window.get_by_label_contains("photo.irg is not a photo this app can read, or it is damaged.");
+}
+
+/// What the fields for the brightness say, black first.
+fn black_and_white(window: &Harness<App>, unit: &str) -> [String; 2] {
+    ["Black", "White"].map(|name| {
+        let name = format!("{name} ({unit})");
+        let field = window.get_by_role_and_label(Role::TextInput, &name);
+        field.value().unwrap()
+    })
+}
+
+fn type_brightness(window: &mut Harness<App>, name: &str, text: &str) {
+    window.get_by_role_and_label(Role::TextInput, name).focus();
+    window.run();
+    window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.event(Event::Text(text.into()));
+    window.run();
+}
+
+/// How bright a place in the exported picture is.
+fn brightness(window: &mut Harness<App>, folder: &Path, across: f32, down: f32) -> u8 {
+    window.state_mut().export_to(&folder.join("result.png"));
+    let picture = image::open(folder.join("result.png")).unwrap().to_luma8();
+    let at = |share: f32, size: u32| (share * size as f32) as u32;
+    let pixel = picture.get_pixel(at(across, picture.width()), at(down, picture.height()));
+    pixel.0[0]
+}
+
+#[test]
+fn the_brightness_can_be_set() {
+    let folder = folder();
+    let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
+    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saved/flir.jpg");
+    drop_file(&mut window, &photo);
+    window.get_by_label("Show in °C").click();
+    window.run();
+    // The hottest place has 81.56 °C.
+    let hottest = (25.5 / 96.0, 31.5 / 72.0);
+    let look = |window: &mut Harness<App>| brightness(window, &folder, hottest.0, hottest.1);
+    let automatic = black_and_white(&window, "°C");
+    assert!(look(&mut window) > 250);
+    let table = |folder: &Path| std::fs::read_to_string(folder.join("result.csv")).unwrap();
+    assert!(!table(&folder).contains("In the picture"));
+    assert!(window.query_by_label("Automatic brightness").is_none());
+
+    // Black is above white until both are typed.
+    type_brightness(&mut window, "Black (°C)", "100");
+    window.key_press(Key::Enter);
+    window.run();
+    window.get_by_label("White has to be warmer than black.");
+    assert!(look(&mut window) > 250);
+    type_brightness(&mut window, "White (°C)", "200,0");
+    // Leaving the field is enough.
+    window.get_by_label("Show in °F").click();
+    window.run();
+    assert!(window.query_by_label_contains("White has to").is_none());
+    assert_eq!(black_and_white(&window, "°F"), ["212.0", "392.0"]);
+    assert_eq!(look(&mut window), 0);
+    window.get_by_label("Show in °C").click();
+    window.run();
+    for (name, text) in [("Black (°C)", "0"), ("White (°C)", "100")] {
+        type_brightness(&mut window, name, text);
+        window.key_press(Key::Enter);
+        window.run();
+    }
+    assert!(look(&mut window).abs_diff(208) < 3);
+    let note = "Note,\"In the picture, 0.0 °C and colder is black, and 100.0 °C and warmer is \
+                white.\"\r\n";
+    assert!(table(&folder).contains(note));
+
+    // Nonsense changes nothing, and Escape takes it back.
+    for (text, problem) in [
+        ("warm", "Type a number for black and for white."),
+        ("9999", "Nothing can be that cold or that hot."),
+    ] {
+        type_brightness(&mut window, "White (°C)", text);
+        window.key_press(Key::Enter);
+        window.run();
+        window.get_by_label(problem);
+        type_brightness(&mut window, "White (°C)", "7");
+        window.key_press(Key::Escape);
+        window.run();
+        assert!(window.query_by_label(problem).is_none());
+        assert_eq!(black_and_white(&window, "°C"), ["0.0", "100.0"]);
+    }
+
+    // It is there the next time.
+    drop(window);
+    let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
+    drop_file(&mut window, &photo);
+    assert_eq!(black_and_white(&window, "°F"), ["32.0", "212.0"]);
+    assert!(look(&mut window).abs_diff(208) < 3);
+    click_button(&mut window, "Automatic brightness");
+    window.run();
+    window.get_by_label("Show in °C").click();
+    window.run();
+    assert_eq!(black_and_white(&window, "°C"), automatic);
+    assert!(look(&mut window) > 250);
+}
+
+#[test]
+fn the_brightness_can_be_dragged() {
+    let folder = folder();
+    let mut window = window_in(&folder, HT_203H.driver());
+    take_photo(&mut window, KNOWN_CAMERA);
+    window.get_by_label("Show in °C").click();
+    window.run();
+    // From 20 °C on the left to 83.75 °C on the right.
+    let numbers = |window: &Harness<App>| {
+        black_and_white(window, "°C").map(|text| text.parse::<f32>().unwrap())
+    };
+    let before = numbers(&window);
+    assert!(before[0] < 21.0 && before[1] > 83.0);
+    let place = |window: &Harness<App>, name: &str| window.get_by_label(name).rect().center();
+    let pull = |window: &mut Harness<App>, name: &str, by: f32| {
+        let from = place(window, name);
+        window.hover_at(from);
+        window.drag_at(from);
+        window.run();
+        for step in 1..=5 {
+            window.hover_at(from + vec2(by * step as f32 / 5.0, 0.0));
+            window.run();
+        }
+        window.drop_at(from + vec2(by, 0.0));
+        window.run();
+    };
+    // Pressing alone changes nothing.
+    pull(&mut window, "Black handle", 0.0);
+    assert!(window.query_by_label("Automatic brightness").is_none());
+
+    let width = place(&window, "White handle").x - place(&window, "Black handle").x;
+    pull(&mut window, "Black handle", width / 2.0);
+    let [black, white] = numbers(&window);
+    assert!((black - 52.0).abs() < 2.0 && white == before[1], "{black}");
+    // Left of the middle is black, and the right side still climbs to white.
+    assert_eq!(brightness(&mut window, &folder, 0.4, 0.3), 0);
+    let bright = brightness(&mut window, &folder, 0.75, 0.3);
+    assert!((100..160).contains(&bright), "{bright}");
+
+    // They never pass each other, and can be pulled apart again.
+    pull(&mut window, "White handle", -width * 2.0);
+    let [black, white] = numbers(&window);
+    assert!((white - black - 0.1).abs() < 0.06, "{black} to {white}");
+    pull(&mut window, "White handle", width * 2.0);
+    pull(&mut window, "Black handle", -width * 2.0);
+    let [black, white] = numbers(&window);
+    assert!((black - 20.0).abs() < 0.1 && (white - 83.75).abs() < 0.1);
+
+    // One that was typed far outside is as easy to bring back.
+    type_brightness(&mut window, "White (°C)", "500");
+    window.key_press(Key::Enter);
+    window.run();
+    pull(&mut window, "White handle", -width / 2.0);
+    let white = numbers(&window)[1];
+    assert!((240.0..290.0).contains(&white), "{white}");
+    drop(window);
+
+    // Not of a photo that only has a brightness.
+    let mut window = window_in(&folder, HT_203H.driver());
+    drop_file(&mut window, &photo("room"));
+    assert!(window.query_by_label("Brightness").is_none());
+}
+
+#[test]
+fn a_finger_sets_the_brightness_and_still_scrolls() {
+    let mut phone = phone(IPHONE.0, IPHONE.1);
+    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saved/flir.jpg");
+    drop_file(&mut phone, &photo);
+    phone.get_by_label("Black handle").scroll_to_me();
+    phone.run();
+    let swipe = |phone: &mut Harness<App>, from: Pos2, by: Vec2| {
+        for step in 0..=6 {
+            let at = from + by * (step.min(5) as f32 / 5.0);
+            let phase = match step {
+                0 => TouchPhase::Start,
+                6 => TouchPhase::End,
+                _ => TouchPhase::Move,
+            };
+            phone.event(Event::Touch {
+                device_id: TouchDeviceId(1),
+                id: TouchId(1),
+                phase,
+                pos: at,
+                force: None,
+            });
+            phone.event(Event::PointerMoved(at));
+            if phase != TouchPhase::Move {
+                phone.event(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: phase == TouchPhase::Start,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            phone.step();
+        }
+        phone.event(Event::PointerGone);
+        phone.run();
+    };
+    let before = black_and_white(&phone, "°F");
+    let (black, white) = (
+        phone.get_by_label("Black handle"),
+        phone.get_by_label("White handle"),
+    );
+    let (black, white) = (black.rect().center(), white.rect().center());
+    // Between the two there is nothing to drag.
+    swipe(&mut phone, black.lerp(white, 0.5), vec2(0.0, 60.0));
+    assert_eq!(black_and_white(&phone, "°F"), before);
+    let moved = phone.get_by_label("Black handle").rect().center().y - black.y;
+    assert!(moved > 30.0, "{moved}");
+    // A finger is not exact.
+    let near = phone.get_by_label("Black handle").rect().center() + vec2(14.0, 0.0);
+    swipe(&mut phone, near, vec2(100.0, 3.0));
+    let after = black_and_white(&phone, "°F");
+    assert!(after[0] != before[0] && after[1] == before[1]);
 }

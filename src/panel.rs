@@ -32,7 +32,11 @@ impl OpenPhoto {
         self.boxes_card(ui, unit);
         match &self.source {
             Source::Estimated { .. } => self.printed_card(ui),
-            Source::Numbers(_) => self.whole_photo_card(ui, unit),
+            Source::Numbers(_) => {
+                self.whole_photo_card(ui, unit);
+                self.brightness.card(ui, unit, self.by_finger);
+                self.redraw();
+            }
         }
         if !needs_help && !is_certain {
             self.known_card(ui, unit);
@@ -296,19 +300,9 @@ impl OpenPhoto {
                         ui.painter().circle_filled(area.center(), 3.5, colour);
                         ui.label(RichText::new(name).small().color(theme::SOFT))
                     });
-                    // Without a fixed id, it would lose the focus when the bar at the
-                    // bottom hides for a phone's keyboard.
-                    let edit = egui::TextEdit::singleline(text)
-                        .id(egui::Id::new(("printed", name)))
-                        .font(theme::bold(14.0))
-                        .hint_text(RichText::new("Not read").font(theme::body(13.0)))
-                        .margin(vec2(9.0, 6.0))
-                        .desired_width(f32::INFINITY);
-                    let edit = ui.add(edit).labelled_by(label.inner.id);
-                    keep_in_sight(ui, &edit);
-                    if by_finger && edit.gained_focus() {
-                        select_all(ui, &edit, text);
-                    }
+                    let id = egui::Id::new(("printed", name));
+                    field(ui, id, text, "Not read", f32::INFINITY, by_finger)
+                        .labelled_by(label.inner.id);
                 }
             });
             ui.add_space(6.0);
@@ -357,17 +351,8 @@ fn known_field(ui: &mut Ui, numbers: &mut Numbers, spot: Spot, unit: Unit, by_fi
     // As high as the button, so that both are in the middle of it.
     ui.spacing_mut().interact_size.y = 32.0;
     ui.horizontal(|ui| {
-        let edit = egui::TextEdit::singleline(&mut numbers.typed)
-            .id(egui::Id::new("known"))
-            .font(theme::bold(14.0))
-            .hint_text(RichText::new(unit.symbol()).font(theme::body(13.0)))
-            .margin(vec2(9.0, 6.0))
-            .desired_width(110.0);
-        let edit = ui.add(edit).labelled_by(label.id);
-        keep_in_sight(ui, &edit);
-        if by_finger && edit.gained_focus() {
-            select_all(ui, &edit, &numbers.typed);
-        }
+        let (id, text) = (egui::Id::new("known"), &mut numbers.typed);
+        let edit = field(ui, id, text, unit.symbol(), 110.0, by_finger).labelled_by(label.id);
         let is_possible = |t: &f32| POSSIBLE.contains(&unit.convert(*t, Unit::Celsius));
         let typed = number(&numbers.typed).filter(is_possible);
         let button = widgets::button(ui, icons::CHECK, "Use", Look::Normal, typed.is_some());
@@ -381,6 +366,30 @@ fn known_field(ui: &mut Ui, numbers: &mut Numbers, spot: Spot, unit: Unit, by_fi
             });
         }
     });
+}
+
+/// Takes a temperature. Without a fixed `id`, it would lose the focus when the bar
+/// at the bottom hides for a phone's keyboard.
+pub fn field(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    by_finger: bool,
+) -> egui::Response {
+    let edit = egui::TextEdit::singleline(text)
+        .id(id)
+        .font(theme::bold(14.0))
+        .hint_text(RichText::new(hint).font(theme::body(13.0)))
+        .margin(vec2(9.0, 6.0))
+        .desired_width(width);
+    let edit = ui.add(edit);
+    keep_in_sight(ui, &edit);
+    if by_finger && edit.gained_focus() {
+        select_all(ui, &edit, text);
+    }
+    edit
 }
 
 /// Scrolls to a field that is typed in, also when a phone's keyboard comes up.
@@ -450,7 +459,7 @@ fn spot_row(ui: &mut Ui, spot: Spot, reading: &str, selected: bool) -> (bool, bo
     (response.clicked(), removed)
 }
 
-fn quiet_button(ui: &mut Ui, text: &str, name: &str) -> bool {
+pub fn quiet_button(ui: &mut Ui, text: &str, name: &str) -> bool {
     let button = Label::new(RichText::new(text).small().color(theme::SOFT));
     let response = ui.add(button.selectable(false).sense(Sense::click()));
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));

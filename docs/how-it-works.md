@@ -76,8 +76,8 @@ For FLIR photos, the library assumes a window halfway between the camera and wha
 looks at, so the air counts twice, each time for half of the distance. Counted once, an
 object at 80 °C would read 0.2 °C colder from 2 m away, and 0.4 °C colder from 10 m.
 
-The app draws its own white hot picture from the temperatures. The one from the camera
-may have colours, text or an ordinary photo in it, and need not show the same area.
+The app draws [its own white hot picture](#the-picture) from the temperatures. The one
+from the camera may have colours, text or an ordinary photo in it, and need not show the same area.
 PNG and TIFF files are left out: the library takes any grey in them for temperatures.
 
 The tests use files made by
@@ -94,6 +94,28 @@ photo from another maker has been tried.
 
 Damaged files, and small ones that unpack to more than there is memory for, are turned
 away. One case is left: a FLIR file made on purpose to claim a huge size.
+
+## The picture
+
+[`src/brightness.rs`](../src/brightness.rs) draws a white hot picture from temperatures.
+If the brightness simply climbed from the coldest to the warmest, a clear sky at -50 °C
+would leave a whole house nearly white. So temperatures that many pixels have get more of
+the brightness than those that few have. Three limits keep the picture honest:
+
+- Something warmer is never darker.
+- A quarter of the brightness is always spread evenly, so differences between rare
+  temperatures stay visible too.
+- The brightness never climbs so fast that the camera's noise would stand out.
+
+The coldest and warmest 0.5 % of all pixels are plain black and white.
+
+This is for photos from handheld cameras, and from other cameras that send only
+temperatures. The HT-203H sends a picture of its own, which is shown as it is. The files
+that the app saves have a picture whose brightness climbs evenly or comes from the camera,
+because other programs, and this one if the temperatures were removed, may read it.
+
+Once someone sets black and white under **Brightness**, it climbs evenly between those
+two. An export then says in its table which temperatures they are.
 
 ## Cameras the app does not know
 

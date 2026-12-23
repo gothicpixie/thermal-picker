@@ -53,8 +53,20 @@ Drop a photo on the window, choose **Open photo**, or copy a photo and choose
 **Printed on the photo** shows the temperatures the app read from the photo. If one
 is wrong or missing, type the right number.
 
-Your spots, boxes and corrections are kept. Open the same photo again and they are
+Your spots, boxes, brightness and corrections are kept. Open the same photo again and they are
 back, even if you renamed or moved it. The photo itself is never changed.
+
+### Set the brightness
+
+If a photo holds the measured temperature of every pixel, you can choose how it is
+drawn. Under **Brightness**, drag the black and the white handle closer together, or type
+a temperature for each. Small differences between the two become easy to see, and
+everything beyond them is plain black or white. The readings stay the same. **Back to
+automatic** undoes it.
+
+This works for photos taken with the app and those from handheld cameras. In photos from
+the phone and from other apps, the brightness is where the temperatures come from, so it
+cannot be changed.
 
 ### Take a photo
 

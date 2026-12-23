@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::brightness::Range;
 use crate::known::Known;
 use crate::temperatures::{Selection, Size, Unit};
 
@@ -56,6 +57,10 @@ pub struct Work {
     /// Version 0.5.0 did not have these.
     #[serde(default)]
     pub known: Vec<Known>,
+    /// Which temperatures are black and white in the picture, unless that is
+    /// automatic. Version 0.6.0 did not have it.
+    #[serde(default)]
+    pub brightness: Option<Range>,
 }
 
 pub struct Store {
@@ -80,6 +85,8 @@ impl Store {
         work.spots.retain(|spot| is_inside(spot.column, spot.row));
         work.known.retain(|k| is_inside(k.column, k.row));
         work.boxes.retain(|shown| shown.area.is_inside(size));
+        let range = work.brightness;
+        work.brightness = range.and_then(|range| Range::new(range.black, range.white));
         work
     }
 
@@ -136,6 +143,7 @@ mod tests {
                 temperature: 98.6,
                 unit: Unit::Fahrenheit,
             }],
+            brightness: Range::new(-3.5, 21.25),
         };
         store.save("a", &work).unwrap();
         assert_eq!(store.load("a", SIZE), work);
@@ -146,7 +154,9 @@ mod tests {
         let text = fs::read_to_string(folder.join("a.json")).unwrap();
         fs::write(
             folder.join("c.json"),
-            text.replace("255", "256").replace("9", "900"),
+            text.replace("255", "256")
+                .replace("9", "900")
+                .replace("21.25", "-4"),
         )
         .unwrap();
         assert_eq!(store.load("c", SIZE), Work::default());
@@ -164,6 +174,7 @@ mod tests {
             "spots": [{ "number": 1, "column": 2, "row": 3 }] }"#;
         let work: Work = serde_json::from_str(text).unwrap();
         assert!(work.spots.len() == 1 && work.known.is_empty());
+        assert_eq!(work.brightness, None);
     }
 
     #[test]
