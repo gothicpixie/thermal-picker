@@ -3,7 +3,7 @@
     python3 tools/make_assets.py path/to/Roboto-Regular.ttf
 
 Needs numpy and Pillow. Only needed again if the label font or layout changes.
-The layout rules follow HTi's own app (see "How it works" in README.md).
+The layout rules follow HTi's own app (see docs/how-it-works.md).
 """
 
 import json

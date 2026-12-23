@@ -5,3 +5,6 @@
 # Real photos and camera recordings are private.
 /samples
 *.raw
+
+# Settings of coding tools on one computer.
+/.serena

@@ -1,0 +1,124 @@
+# Builds the apps. For a tag such as v0.5.0 it also puts them in a draft
+# release, which someone has to publish. Started by hand, it only builds.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: "1.94.1"
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          tools/release_notes.sh "$version" >/dev/null
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but Cargo.toml says $version." >&2
+            exit 1
+          fi
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  mac:
+    needs: [version, checks]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      NAME: Thermal-Picker-${{ needs.version.outputs.version }}-mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+            --target aarch64-apple-darwin,x86_64-apple-darwin
+      - run: MAC_TARGETS="aarch64-apple-darwin x86_64-apple-darwin" tools/package.sh mac
+      - name: The app starts and opens a photo
+        run: |
+          "dist/Thermal Picker.app/Contents/MacOS/thermal-picker" docs/demo-photo.jpg &
+          sleep 15
+          screencapture -x screen.png || true
+          kill $!
+      - run: ditto -c -k --keepParent "dist/Thermal Picker.app" "$NAME.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: ${{ env.NAME }}.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screen-mac
+          path: screen.png
+
+  windows:
+    needs: [version, checks]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: Thermal-Picker-${{ needs.version.outputs.version }}-windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: tools/package.sh windows
+      - name: The app starts and opens a photo
+        shell: pwsh
+        run: |
+          $app = Start-Process "dist/Thermal Picker.exe" docs/demo-photo.jpg -PassThru
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          $drawing = [System.Drawing.Graphics]::FromImage($picture)
+          $drawing.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          $picture.Save("$PWD/screen.png")
+          if ($app.HasExited) { throw "It stopped with code $($app.ExitCode)." }
+          Stop-Process $app
+      - run: |
+          mkdir "$NAME"
+          cp "dist/Thermal Picker.exe" LICENSE dist/THIRD-PARTY-LICENSES.txt "$NAME/"
+          7z a "$NAME.zip" "$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: ${{ env.NAME }}.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screen-windows
+          path: screen.png
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [version, mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          pattern: "{mac,windows}"
+          merge-multiple: true
+      - run: |
+          tools/release_notes.sh "$VERSION" >notes.md
+          (cd files && sha256sum -- *.zip >SHA256SUMS)
+          gh release create "v$VERSION" --draft --verify-tag \
+            --title "Thermal Picker $VERSION" --notes-file notes.md files/*

@@ -1,0 +1,35 @@
+name: Another camera
+description: Ask for a thermal camera that Thermal Picker does not know yet
+title: "Camera: "
+labels: [camera]
+body:
+  - type: input
+    id: camera
+    attributes:
+      label: Maker and model
+    validations:
+      required: true
+  - type: textarea
+    id: photo
+    attributes:
+      label: A photo from its own app
+      description: >-
+        The original file, in white hot or black hot, with temperatures printed on
+        it if the app can do that. This page is public, so choose something you are
+        happy to share.
+  - type: textarea
+    id: usb
+    attributes:
+      label: What it sends over USB
+      description: >-
+        Leave this out if you are not sure. On a Mac with ffmpeg and the camera
+        plugged in, `ffmpeg -f avfoundation -list_devices true -i ""` shows its
+        number. `ffmpeg -f avfoundation -framerate 1 -i NUMBER` then fails and lists
+        the picture sizes it offers. Copy those here.
+      render: text
+  - type: checkboxes
+    id: test
+    attributes:
+      label: Testing
+      options:
+        - label: I have this camera and can try a test version.

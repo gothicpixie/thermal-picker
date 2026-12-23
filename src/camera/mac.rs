@@ -47,7 +47,10 @@ pub fn run(feed: &Feed) -> Result<(), CameraError> {
         output.setVideoSettings(Some(&settings));
         output.setAlwaysDiscardsLateVideoFrames(true);
         let receiver = Receiver::new(feed.clone());
-        let queue = DispatchQueue::new("local.thermal-picker.camera", DispatchQueueAttr::SERIAL);
+        let queue = DispatchQueue::new(
+            "com.github.gothicpixie.thermal-picker.camera",
+            DispatchQueueAttr::SERIAL,
+        );
         output.setSampleBufferDelegate_queue(
             Some(ProtocolObject::from_ref(&*receiver)),
             Some(&queue),

@@ -2,9 +2,13 @@
 # Builds the apps to hand out, into dist/:
 #
 #     tools/package.sh mac        dist/Thermal Picker.app    (on a Mac)
-#     tools/package.sh windows    dist/Thermal Picker.exe    (needs mingw-w64)
+#     tools/package.sh windows    dist/Thermal Picker.exe    (on Windows, or with mingw-w64)
 #     tools/package.sh ios        dist/ios/                  (needs Xcode and rustup)
 #     tools/package.sh ios-simulator  dist/ios-simulator/    (the same, to try out)
+#
+# With rustup, one Mac app can run on both kinds of Mac:
+#
+#     MAC_TARGETS="aarch64-apple-darwin x86_64-apple-darwin" tools/package.sh mac
 set -eu
 cd "$(dirname "$0")/.."
 target_dir=${CARGO_TARGET_DIR:-target}
@@ -16,6 +20,13 @@ use_rustup() {
     PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 }
 
+# licences <Rust target>...: what has to come with the app.
+licences() {
+    python=python3
+    command -v python3 >/dev/null || python=python
+    "$python" tools/licences.py "$@" >dist/THIRD-PARTY-LICENSES.txt
+}
+
 # ios <Rust target> <Xcode platform>: leaves an unsigned app in $app.
 ios() {
     use_rustup
@@ -25,6 +36,8 @@ ios() {
     rm -rf "$app"
     mkdir -p "$app"
     cp "$target_dir/$1/release/thermal-picker" "$app/"
+    licences "$1"
+    cp LICENSE dist/THIRD-PARTY-LICENSES.txt "$app/"
     sed "s/VERSION/$version/" ios/Info.plist >"$app/Info.plist"
 
     icon=$(mktemp -d)
@@ -49,11 +62,25 @@ JSON
 
 case "${1:-}" in
 mac)
-    cargo build --release
+    export MACOSX_DEPLOYMENT_TARGET=11.0
     app="dist/Thermal Picker.app"
     rm -rf "$app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp "$target_dir/release/thermal-picker" "$app/Contents/MacOS/"
+    if [ -n "${MAC_TARGETS:-}" ]; then
+        use_rustup
+        set --
+        for target in $MAC_TARGETS; do
+            cargo build --release --locked --target "$target"
+            set -- "$@" "$target_dir/$target/release/thermal-picker"
+        done
+        lipo -create "$@" -output "$app/Contents/MacOS/thermal-picker"
+        licences $MAC_TARGETS
+    else
+        cargo build --release --locked
+        cp "$target_dir/release/thermal-picker" "$app/Contents/MacOS/"
+        licences aarch64-apple-darwin
+    fi
+    cp LICENSE dist/THIRD-PARTY-LICENSES.txt "$app/Contents/Resources/"
 
     icons=$(mktemp -d)/icon.iconset
     mkdir "$icons"
@@ -71,13 +98,13 @@ mac)
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key><string>Thermal Picker</string>
-    <key>CFBundleIdentifier</key><string>local.thermal-picker</string>
+    <key>CFBundleIdentifier</key><string>com.github.gothicpixie.thermal-picker</string>
     <key>CFBundleExecutable</key><string>thermal-picker</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
-    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>NSCameraUsageDescription</key>
     <string>Takes photos with the thermal camera plugged into this Mac.</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -87,8 +114,14 @@ PLIST
     codesign --force --sign - "$app"
     ;;
 windows)
-    cargo build --release --target x86_64-pc-windows-gnu
-    cp "$target_dir/x86_64-pc-windows-gnu/release/thermal-picker.exe" "dist/Thermal Picker.exe"
+    if [ "${OS:-}" = Windows_NT ]; then
+        target=x86_64-pc-windows-msvc
+    else
+        target=x86_64-pc-windows-gnu
+    fi
+    cargo build --release --locked --target "$target"
+    cp "$target_dir/$target/release/thermal-picker.exe" "dist/Thermal Picker.exe"
+    licences "$target"
     ;;
 ios)
     app=dist/ios
@@ -100,7 +133,7 @@ ios-simulator)
     codesign --force --sign - "$app"
     ;;
 *)
-    sed -n '2,8p' "$0"
+    sed -n '2,13p' "$0"
     exit 1
     ;;
 esac

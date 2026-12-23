@@ -1,9 +1,12 @@
 [package]
 name = "thermal-picker"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Take or open a photo from an HTi thermal camera and read the temperature of any pixel"
+license = "MIT"
+repository = "https://github.com/gothicpixie/thermal-picker"
+publish = false
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

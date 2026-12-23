@@ -1,0 +1,31 @@
+name: Problem
+description: Something does not work, or a temperature is wrong
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: >-
+        If a photo is read wrong, attach the original file from the camera's app.
+        This page is public, so attach only photos you are happy to share.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Thermal Picker
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer or phone, and its system
+      placeholder: MacBook Air with macOS 26, or a PC with Windows 11
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: Thermal camera
+      placeholder: HTi HT-203H
