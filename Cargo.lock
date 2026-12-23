@@ -4020,6 +4020,7 @@ dependencies = [
 name = "thermal-picker"
 version = "0.5.0"
 dependencies = [
+ "android-activity",
  "arboard",
  "block2 0.6.2",
  "bzip2",
@@ -4031,6 +4032,7 @@ dependencies = [
  "egui-phosphor",
  "egui_kittest",
  "image",
+ "jni",
  "libblackbody",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

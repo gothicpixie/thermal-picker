@@ -45,7 +45,10 @@ impl Outside {
         Self {
             camera: crate::camera::driver(),
             photos: folder(dirs::picture_dir()),
+            #[cfg(not(target_os = "android"))]
             work: folder(dirs::data_dir()),
+            #[cfg(target_os = "android")]
+            work: system::data_folder(),
             is_phone: cfg!(phone),
         }
     }
@@ -299,7 +302,7 @@ impl App {
         // chooses where they go.
         #[cfg(phone)]
         {
-            let folder = std::env::temp_dir().join("Export");
+            let folder = system::export_folder();
             let _ = std::fs::remove_dir_all(&folder);
             if let Err(error) = std::fs::create_dir_all(&folder) {
                 self.problem = Some(format!("The photo could not be exported: {error}."));

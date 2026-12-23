@@ -121,6 +121,11 @@ fn load(result: &PHPickerResult, deliver: Deliver) {
         unsafe { provider.loadDataRepresentationForTypeIdentifier_completionHandler(kind, &done) };
 }
 
+/// For files to share.
+pub fn export_folder() -> PathBuf {
+    std::env::temp_dir().join("Export")
+}
+
 /// Shows what can be done with these files: save, print, send and so on.
 pub fn share(files: &[PathBuf]) {
     let Some((main_thread, controller)) = top_controller() else {

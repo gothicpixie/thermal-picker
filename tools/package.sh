@@ -5,6 +5,7 @@
 #     tools/package.sh windows    dist/Thermal Picker.exe    (on Windows, or with mingw-w64)
 #     tools/package.sh ios        dist/ios/                  (needs Xcode and rustup)
 #     tools/package.sh ios-simulator  dist/ios-simulator/    (the same, to try out)
+#     tools/package.sh android    dist/Thermal Picker.apk    (needs Android's tools and rustup)
 #
 # With rustup, one Mac app can run on both kinds of Mac:
 #
@@ -139,8 +140,51 @@ ios-simulator)
     ios aarch64-apple-ios-sim iphonesimulator
     codesign --force --sign - "$app"
     ;;
+android)
+    use_rustup
+    tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+    ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+    system=$ANDROID_HOME/platforms/android-36/android.jar
+    bin=$(echo "$ndk"/toolchains/llvm/prebuilt/*/bin)
+    export CC_aarch64_linux_android="$bin/aarch64-linux-android30-clang"
+    export AR_aarch64_linux_android="$bin/llvm-ar"
+    export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+    target=aarch64-linux-android
+    cargo rustc --release --locked --lib --crate-type cdylib --target $target
+
+    work="$target_dir/android"
+    rm -rf "$work"
+    mkdir -p "$work/res/mipmap-xxxhdpi" "$work/classes" "$work/apk/lib/arm64-v8a" "$work/apk/assets"
+    cp -R android/res/ "$work/res"
+    cp assets/icon_android.png "$work/res/mipmap-xxxhdpi/icon_picture.png"
+    "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
+    # 1.2.3 is 10203.
+    code=$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
+    "$tools/aapt2" link "$work/res.zip" -I "$system" --manifest android/AndroidManifest.xml \
+        --version-name "$version" --version-code "$code" -o "$work/app.apk"
+    javac=${JAVA_HOME:+$JAVA_HOME/bin/}javac
+    "$javac" --release 17 -Xlint:all,-options -Werror -cp "$system" -d "$work/classes" \
+        $(find android/java -name '*.java')
+    "$tools/d8" --release --min-api 30 --lib "$system" --output "$work/apk" \
+        $(find "$work/classes" -name '*.class')
+    "$bin/llvm-strip" "$target_dir/$target/release/libthermal_picker.so" \
+        -o "$work/apk/lib/arm64-v8a/libthermal_picker.so"
+    licences $target
+    cp LICENSE dist/THIRD-PARTY-LICENSES.txt "$work/apk/assets/"
+    # Android loads the program straight from the package if it is not compressed.
+    (cd "$work/apk" && zip -qr -n .so "../app.apk" .)
+    "$tools/zipalign" -f -P 16 4 "$work/app.apk" "$work/aligned.apk"
+
+    # Only good for trying it out: everyone who builds the app has another key.
+    key=$target_dir/android-test.keystore
+    [ -f "$key" ] || "${JAVA_HOME:+$JAVA_HOME/bin/}keytool" -genkeypair -keystore "$key" \
+        -storepass for-tests -alias test -keyalg RSA -validity 10000 -dname "CN=Test" 2>/dev/null
+    "$tools/apksigner" sign --ks "$key" --ks-pass pass:for-tests \
+        --out "dist/Thermal Picker.apk" "$work/aligned.apk"
+    rm -f "dist/Thermal Picker.apk.idsig"
+    ;;
 *)
-    sed -n '2,13p' "$0"
+    sed -n '2,14p' "$0"
     exit 1
     ;;
 esac
