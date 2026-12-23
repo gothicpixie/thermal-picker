@@ -6,6 +6,8 @@ use eframe::egui::epaint::{ClippedPrimitive, ImageData, ImageDelta, Mesh, Primit
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, TextureId, Ui, Vec2};
 use image::RgbImage;
 
+use crate::theme;
+
 /// Coordinates are whole numbers of 1/256 of a pixel. That is what graphics
 /// cards do too, and it leaves no gaps or overlaps between triangles.
 const STEPS: i64 = 256;
@@ -13,6 +15,7 @@ const STEPS: i64 = 256;
 /// `size` in points, each `scale` pixels wide.
 pub fn draw(size: Vec2, scale: f32, mut content: impl FnMut(&mut Ui)) -> RgbImage {
     let ctx = egui::Context::default();
+    theme::apply(&ctx);
     let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         viewports: std::iter::once((

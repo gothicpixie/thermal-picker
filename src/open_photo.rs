@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, ColorImage, CursorIcon, EventFilter, Key, PointerButton, Pos2, Rect, RichText,
+    self, Align2, Color32, ColorImage, CursorIcon, EventFilter, Key, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2,
 };
 use image::RgbImage;
@@ -13,14 +13,18 @@ use crate::camera;
 use crate::canvas;
 use crate::photo::{COLUMNS, HEIGHT, Photo, ROWS, WIDTH};
 use crate::temperatures::{Gradient, Limit, Pixel, Reading, Selection, Temperatures, Unit};
+use crate::theme;
 use crate::thermal::{End, ThermalPhoto, Trust};
 use crate::view::{self, View};
 use crate::work::{self, NamedBox, Printed, Spot, Work};
 
-const GREEN: Color32 = Color32::from_rgb(40, 180, 80);
-const RED: Color32 = Color32::from_rgb(230, 60, 60);
-const MEASURED: &str = "The camera measured the temperature of every pixel.";
+pub const MEASURED: &str = "The camera measured the temperature of every pixel.";
 const ESTIMATED: &str = "Temperatures are estimated from the photo's brightness.";
+
+/// On a photo narrower than this, tags say less.
+const ROOMY: f32 = 500.0;
+/// Height of the line below the photo.
+const HINTS: f32 = 28.0;
 
 pub struct OpenPhoto {
     pub name: String,
@@ -30,18 +34,20 @@ pub struct OpenPhoto {
     pub id: String,
     texture: egui::TextureHandle,
     picture: Arc<ColorImage>,
-    source: Source,
+    pub source: Source,
     /// `None` while the printed numbers make no sense.
     temperatures: Option<Temperatures>,
     pub spots: Vec<Spot>,
     /// Numbers of the selected spots, the last one clicked at the end.
-    selected: Vec<usize>,
+    pub selected: Vec<usize>,
     pub boxes: Vec<NamedBox>,
     drag: Option<Drag>,
+    /// The pixel that was pressed, until the pointer leaves it.
+    pressed: Option<(usize, usize)>,
 }
 
 /// Where the temperatures come from.
-enum Source {
+pub enum Source {
     /// From the phone's app: worked out from the numbers printed on the photo.
     Estimated {
         photo: Box<ThermalPhoto>,
@@ -117,6 +123,7 @@ impl OpenPhoto {
             selected: Vec::new(),
             boxes: Vec::new(),
             drag: None,
+            pressed: None,
         }
     }
 
@@ -203,7 +210,7 @@ impl OpenPhoto {
         }
     }
 
-    fn remove_spot(&mut self, number: usize) {
+    pub fn remove_spot(&mut self, number: usize) {
         self.spots.retain(|spot| spot.number != number);
         self.selected.retain(|&selected| selected != number);
         if self.selected.is_empty() {
@@ -212,7 +219,7 @@ impl OpenPhoto {
     }
 
     /// Selects only this spot or, with `add`, switches it on or off.
-    fn select(&mut self, number: usize, add: bool) {
+    pub fn select(&mut self, number: usize, add: bool) {
         let was_selected = self.selected.contains(&number);
         if !add {
             self.selected.clear();
@@ -229,7 +236,7 @@ impl OpenPhoto {
     fn spot_at(&self, view: View, at: Pos2) -> Option<Spot> {
         let near = |s: &&Spot| {
             let middle = view.cell_area(s.column, s.row).center();
-            middle.distance(at) <= view::REACH
+            middle.distance(at) <= view.reach
         };
         self.spots.iter().rev().find(near).copied()
     }
@@ -316,6 +323,24 @@ impl OpenPhoto {
         }
     }
 
+    /// Returns whether a click ended that egui took for a drag or for nothing,
+    /// because the button was held for long.
+    fn follow_press(&mut self, response: &egui::Response, view: View) -> bool {
+        let (is_pressed, is_released, at) = response.ctx.input(|i| {
+            let pointer = &i.pointer;
+            let at = pointer.interact_pos().map(|at| view.cell_at(at));
+            (pointer.primary_pressed(), pointer.primary_released(), at)
+        });
+        if is_pressed && response.is_pointer_button_down_on() {
+            self.pressed = at;
+        } else if self.pressed != at {
+            self.pressed = None;
+        }
+        // Starting to drag a spot has selected it already.
+        let is_on_spot = matches!(self.drag, Some(Drag::MoveSpot { .. }));
+        is_released && self.pressed.take().is_some() && !response.clicked() && !is_on_spot
+    }
+
     fn handle_drag(&mut self, response: &egui::Response, view: View) {
         if response.drag_started_by(PointerButton::Primary) {
             // By now the pointer has moved a little from where it was pressed.
@@ -333,13 +358,15 @@ impl OpenPhoto {
         let (Some(drag), Some(at)) = (self.drag, response.interact_pointer_pos()) else {
             return;
         };
+        if self.pressed.is_some() {
+            return;
+        }
         let to = view.cell_at(at);
         let moved = |original: Selection, from: (usize, usize)| {
             let by = |to: usize, from: usize| to as isize - from as isize;
             original.moved(by(to.0, from.0), by(to.1, from.1))
         };
         let (id, area) = match drag {
-            // A long press without moving is not a box.
             Drag::Draw { from, .. } if from == to => return,
             Drag::Draw { id, from } => (id, Selection::between(from, to)),
             Drag::Move { id, from, original } => (id, moved(original, from)),
@@ -379,8 +406,8 @@ impl OpenPhoto {
             let options = egui::TextureOptions::LINEAR;
             let texture = ui.load_texture("photo", self.picture.clone(), options);
             let painter = ui.painter_at(area);
-            view::draw_photo(&painter, area, texture.id());
-            self.draw_marks(&painter, View { area }, unit);
+            view::draw_photo(&painter, area, texture.id(), 0.0);
+            self.draw_marks(&painter, View::new(area, false), unit);
         })
     }
 
@@ -400,20 +427,27 @@ impl OpenPhoto {
         };
         let middle = |pixel: Pixel| view.cell_area(pixel.column, pixel.row).center();
         let (highest, lowest) = (middle(found.highest), middle(found.lowest));
+        // On a small photo, the colours alone tell what the tags are.
+        let has_room = view.area.width() > ROOMY;
         // Lean the two tags apart, so close pixels do not hide each other's.
         let lean = if highest.y <= lowest.y { 14.0 } else { -14.0 };
         let tags = [
-            ("lowest", found.lowest, lowest, view::LIGHT_GREEN, lean),
-            ("highest", found.highest, highest, view::LIGHT_RED, -lean),
+            ("low", found.lowest, lowest, theme::COLD, lean),
+            ("high", found.highest, highest, theme::HOT, -lean),
         ];
         let draw = |(what, pixel, at, colour, lean): (&str, Pixel, Pos2, Color32, f32)| {
-            painter.circle_filled(at, 5.5, Color32::BLACK);
-            painter.circle_filled(at, 4.0, colour);
-            let text = format!("{} {what} {}", shown.name(), show(pixel.reading, unit));
+            view::draw_point(painter, at, colour);
+            let mut text = show(pixel.reading, unit);
+            if has_room {
+                text = format!("{} {what} {text}", shown.name());
+            }
             view::draw_tag(painter, at, lean, &text, colour)
         };
         let mut places: Vec<Rect> = tags.into_iter().map(draw).collect();
-        let text = format!("{} average {}", shown.name(), show(found.average, unit));
+        let mut text = format!("avg {}", show(found.average, unit));
+        if has_room {
+            text = format!("{} {text}", shown.name());
+        }
         places.extend(view::draw_average_tag(painter, outline, &text, &places));
         places
     }
@@ -427,18 +461,22 @@ impl OpenPhoto {
         }
         for &spot in &self.spots {
             let selected = self.selected.contains(&spot.number);
-            let colour = if selected { view::BLUE } else { Color32::WHITE };
-            painter.circle_stroke(middle(spot), 7.0, Stroke::new(4.0, Color32::BLACK));
-            painter.circle_stroke(middle(spot), 7.0, Stroke::new(2.0, colour));
+            let colour = if selected {
+                theme::SPOT
+            } else {
+                Color32::WHITE
+            };
+            view::draw_ring(painter, middle(spot), colour);
             let reading = self.reading(spot.column, spot.row, unit);
-            let text = format!("{}: {reading}", spot.number);
+            let text = format!("{}   {reading}", spot.number);
             taken.push(view::draw_tag(painter, middle(spot), 0.0, &text, colour));
         }
+        let has_room = view.area.width() > ROOMY;
         for (a, b) in pairs {
             let text = match self.gradient(a, b, unit) {
                 Some(found) => {
                     let (symbol, least) = (unit.symbol(), at_least(found));
-                    let per_pixel = found.per_pixel();
+                    let per_pixel = found.per_pixel().filter(|_| has_room);
                     let per_pixel = per_pixel.map(|t| format!(" · {t:.2} {symbol}/px"));
                     let per_pixel = per_pixel.unwrap_or_default();
                     format!("Δ {least}{:.1} {symbol}{per_pixel}", found.difference.abs())
@@ -449,18 +487,23 @@ impl OpenPhoto {
         }
     }
 
-    pub fn picture(&mut self, ui: &mut Ui, unit: Unit) {
-        let room = ui.available_rect_before_wrap();
+    /// With `hints`, a line below the photo tells what can be done.
+    pub fn picture(&mut self, ui: &mut Ui, unit: Unit, hints: bool) {
+        let mut room = ui.available_rect_before_wrap();
+        if hints {
+            room.max.y -= HINTS;
+        }
         let area = view::fit(room);
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "Photo"));
         let painter = ui.painter_at(area);
-        view::draw_photo(&painter, area, self.texture.id());
+        view::draw_photo(&painter, area, self.texture.id(), 8.0);
 
-        let view = View { area };
+        let view = View::new(area, ui.input(|i| i.any_touches()));
+        let is_slow_click = self.follow_press(&response, view);
         self.handle_drag(&response, view);
-        if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
+        if (response.clicked() || is_slow_click)
+            && let Some(at) = ui.input(|i| i.pointer.interact_pos())
         {
             self.pick(view, at, adds_to_selection(ui.ctx()));
             response.request_focus();
@@ -476,103 +519,79 @@ impl OpenPhoto {
         }
 
         self.draw_marks(&painter, view, unit);
-        let cursor = match (self.drag, response.hover_pos()) {
-            (Some(Drag::Move { .. } | Drag::MoveSpot { .. }), _) => CursorIcon::Grabbing,
-            (Some(Drag::Draw { .. }), _) => CursorIcon::Crosshair,
-            (None, None) => return,
+        let (cursor, hint) = match (self.drag, response.hover_pos()) {
+            (Some(Drag::MoveSpot { .. }), _) => (Some(CursorIcon::Grabbing), "Moving the spot"),
+            (Some(Drag::Move { .. }), _) => (Some(CursorIcon::Grabbing), "Moving the box"),
+            (Some(Drag::Draw { .. }), _) => (Some(CursorIcon::Crosshair), "Release to finish"),
+            (None, None) => (None, self.general_hint()),
             (None, Some(at)) => {
-                let (column, row) = view.cell_at(at);
-                let square = view.cell_area(column, row).expand(1.0);
-                let line = Stroke::new(1.5, view::YELLOW);
-                painter.rect_stroke(square, 0.0, line, StrokeKind::Outside);
-                let reading = self.reading(column, row, unit);
-                view::draw_tag(&painter, at, 0.0, &reading, Color32::WHITE);
-
-                let boxes = || self.boxes.iter().rev();
-                let corner = boxes().find_map(|b| view.corner_at(b.area, at));
-                let inside = boxes().any(|b| b.area.contains(column, row));
-                match corner {
-                    _ if self.spot_at(view, at).is_some() => CursorIcon::Grab,
-                    Some((resize, _)) => resize,
-                    None if inside => CursorIcon::Grab,
-                    None => CursorIcon::Crosshair,
-                }
+                let (cursor, hint) = self.hover(&painter, view, at, unit);
+                (Some(cursor), hint)
             }
         };
-        ui.ctx().set_cursor_icon(cursor);
+        if let Some(cursor) = cursor {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        if !hints {
+            return;
+        }
+        let below = Rect::from_min_max(area.left_bottom(), area.right_bottom() + vec2(0.0, HINTS));
+        let pointer = response.hover_pos().map(|at| view.cell_at(at));
+        self.draw_hints(ui, below, hint, pointer);
     }
 
-    pub fn readings(&mut self, ui: &mut Ui, unit: &mut Unit) {
-        ui.horizontal(|ui| {
-            ui.label("Show in");
-            ui.selectable_value(unit, Unit::Fahrenheit, "°F");
-            ui.selectable_value(unit, Unit::Celsius, "°C");
-        });
-        ui.add_space(6.0);
-        self.spot_readings(ui, *unit);
-
-        ui.add_space(8.0);
-        ui.separator();
-        self.box_readings(ui, *unit);
-
-        ui.add_space(8.0);
-        ui.separator();
-        match &self.source {
-            Source::Estimated { .. } => self.printed_numbers(ui),
-            Source::Measured => self.whole_photo(ui, *unit),
+    fn general_hint(&self) -> &'static str {
+        match self.selected.len() {
+            0 => "Click to read a pixel. Drag to draw a box.",
+            1 => "Arrow keys nudge the spot. Shift-click another one to compare.",
+            _ => "Shift-click a spot to add it or take it out.",
         }
     }
 
-    fn whole_photo(&self, ui: &mut Ui, unit: Unit) {
-        ui.strong("Whole photo");
-        let everything = Selection::between((0, 0), (COLUMNS - 1, ROWS - 1));
-        let found = self
-            .temperatures()
-            .and_then(|t| t.summary(everything, unit));
-        egui::Grid::new("whole").num_columns(2).show(ui, |ui| {
-            let Some(found) = found else { return };
-            for (name, reading) in [
-                ("Highest", found.highest.reading),
-                ("Lowest", found.lowest.reading),
-                ("Average", found.average),
-            ] {
-                ui.label(name);
-                ui.strong(show(reading, unit));
-                ui.end_row();
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(RichText::new(MEASURED).small());
+    /// Shows the reading under the pointer, and what a click or drag would do.
+    fn hover(
+        &self,
+        painter: &egui::Painter,
+        view: View,
+        at: Pos2,
+        unit: Unit,
+    ) -> (CursorIcon, &'static str) {
+        let (column, row) = view.cell_at(at);
+        let boxes = || self.boxes.iter().rev();
+        if self.spot_at(view, at).is_some() {
+            return (
+                CursorIcon::Grab,
+                "Drag to move the spot. Shift-click to compare.",
+            );
+        }
+        let square = view.cell_area(column, row).expand(1.0);
+        let line = Stroke::new(1.5, Color32::WHITE);
+        painter.rect_stroke(square, 1.0, line, StrokeKind::Outside);
+        let reading = self.reading(column, row, unit);
+        view::draw_tag(painter, at, 0.0, &reading, Color32::WHITE);
+        if let Some((resize, _)) = boxes().find_map(|b| view.corner_at(b.area, at)) {
+            return (resize, "Drag to resize the box.");
+        }
+        if boxes().any(|b| b.area.contains(column, row)) {
+            return (
+                CursorIcon::Grab,
+                "Drag to move the box. Click to read a pixel.",
+            );
+        }
+        (CursorIcon::Crosshair, self.general_hint())
     }
 
-    fn printed_numbers(&mut self, ui: &mut Ui) {
-        let Source::Estimated { printed, .. } = &mut self.source else {
-            return;
-        };
-        ui.strong("Printed on the photo");
-        egui::Grid::new("printed").num_columns(2).show(ui, |ui| {
-            let mut field = |name: &str, colour: Color32, text: &mut String| {
-                let label = ui.colored_label(colour, name);
-                let edit = egui::TextEdit::singleline(text).desired_width(80.0);
-                ui.add(edit.hint_text("not read")).labelled_by(label.id);
-                ui.end_row();
-            };
-            field("Hottest", RED, &mut printed.hottest);
-            field("Centre", Color32::GRAY, &mut printed.centre);
-            field("Coldest", GREEN, &mut printed.coldest);
-            ui.label("Unit");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut printed.unit, Unit::Fahrenheit, "°F");
-                ui.radio_value(&mut printed.unit, Unit::Celsius, "°C");
-            });
-            ui.end_row();
-        });
-        match self.check() {
-            Ok(text) => ui.label(text),
-            Err(text) => ui.colored_label(ui.visuals().warn_fg_color, text),
-        };
-        ui.add_space(4.0);
-        ui.label(RichText::new(ESTIMATED).small());
+    fn draw_hints(&self, ui: &Ui, area: Rect, hint: &str, pointer: Option<(usize, usize)>) {
+        let (painter, font) = (ui.painter(), theme::body(12.0));
+        let y = area.top() + HINTS / 2.0 + 4.0;
+        let left = Pos2::new(area.left() + 2.0, y);
+        let font_right = font.clone();
+        painter.text(left, Align2::LEFT_CENTER, hint, font, theme::FAINT);
+        if let Some((column, row)) = pointer {
+            let right = Pos2::new(area.right() - 2.0, y);
+            let text = format!("Pixel {column}, {row}");
+            painter.text(right, Align2::RIGHT_CENTER, text, font_right, theme::FAINT);
+        }
     }
 
     /// Where the temperatures come from and how far they can be trusted.
@@ -586,140 +605,8 @@ impl OpenPhoto {
         }
     }
 
-    fn spot_readings(&mut self, ui: &mut Ui, unit: Unit) {
-        let last = self.selected.last();
-        let Some(spot) = self.spots.iter().find(|s| Some(&s.number) == last) else {
-            ui.label("Click anywhere on the photo to read its temperature.");
-            return;
-        };
-        ui.label(format!("Spot {}", spot.number));
-        let reading = self.reading(spot.column, spot.row, unit);
-        ui.label(RichText::new(&reading).size(44.0).strong());
-        if reading == "covered" {
-            ui.label("A mark or number is drawn over this pixel. Try one next to it.");
-        }
-
-        ui.add_space(6.0);
-        let (mut chosen, mut removed) = (None, None);
-        for spot in &self.spots {
-            ui.horizontal(|ui| {
-                let reading = self.reading(spot.column, spot.row, unit);
-                let text = format!("Spot {}:  {reading}", spot.number);
-                let selected = self.selected.contains(&spot.number);
-                if ui.selectable_label(selected, text).clicked() {
-                    chosen = Some(spot.number);
-                }
-                if remove_button(ui, &format!("Remove spot {}", spot.number)) {
-                    removed = Some(spot.number);
-                }
-            });
-        }
-        if let Some(number) = chosen {
-            self.select(number, adds_to_selection(ui.ctx()));
-        }
-        if let Some(number) = removed {
-            self.remove_spot(number);
-        }
-        if self.spots.len() > 1 && ui.button("Clear all spots").clicked() {
-            self.spots.clear();
-            self.selected.clear();
-        }
-
-        self.gradient_readings(ui, unit);
-        let hint = if self.selected.len() < 2 {
-            "Shift-click another spot, or a new place, to compare the two."
-        } else {
-            "Shift-click a spot to add it or take it out."
-        };
-        ui.label(hint);
-        let hint = "Drag a spot to move it. Arrow keys move the last one you clicked by one pixel, or \
-                    ten with Shift.";
-        ui.label(RichText::new(hint).small());
-    }
-
-    fn gradient_readings(&self, ui: &mut Ui, unit: Unit) {
-        let pairs = self.selected_pairs();
-        if pairs.is_empty() {
-            return;
-        }
-        ui.add_space(4.0);
-        let table = egui::Grid::new("gradients").num_columns(4).striped(true);
-        table.show(ui, |ui| {
-            for title in ["Spots", "Change", "Gradient", "Distance"] {
-                ui.label(title);
-            }
-            ui.end_row();
-            for (a, b) in pairs {
-                ui.strong(format!("{} to {}", a.number, b.number));
-                if let Some(found) = self.gradient(a, b, unit) {
-                    let (symbol, least) = (unit.symbol(), at_least(found));
-                    let change = format!("{least}{:+.1} {symbol}", found.difference);
-                    ui.label(RichText::new(change).size(17.0).strong());
-                    let per_pixel = found.per_pixel();
-                    let per_pixel = per_pixel.map(|t| format!("{least}{t:.2} {symbol}/px"));
-                    ui.label(per_pixel.unwrap_or("–".into()));
-                    ui.label(format!("{:.0} px", found.distance));
-                } else {
-                    ui.label("no reading");
-                }
-                ui.end_row();
-            }
-        });
-    }
-
-    fn box_readings(&mut self, ui: &mut Ui, unit: Unit) {
-        ui.strong("Boxes");
-        if self.boxes.is_empty() {
-            ui.label(
-                "Drag across the photo to draw a box and find its highest, lowest and average \
-                 temperature. Draw more to compare them.",
-            );
-            return;
-        }
-        let (mut removed, mut hidden) = (None, false);
-        let table = egui::Grid::new("boxes").num_columns(5).striped(true);
-        table.spacing(vec2(7.0, 7.0)).show(ui, |ui| {
-            for title in ["", "Highest", "Lowest", "Average", ""] {
-                ui.label(title);
-            }
-            ui.end_row();
-            for shown in &self.boxes {
-                let (name, area) = (shown.name(), shown.area);
-                let (width, height) = (area.right - area.left + 1, area.bottom - area.top + 1);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.strong(&name);
-                    let size = RichText::new(format!("{width}×{height}")).small();
-                    ui.add(egui::Label::new(size).extend());
-                });
-                let found = self.temperatures().and_then(|t| t.summary(area, unit));
-                let readings = found.map(|f| [f.highest.reading, f.lowest.reading, f.average]);
-                for reading in readings.map_or([None; 3], |found| found.map(Some)) {
-                    let text = reading.map_or("?".into(), |reading| show(reading, unit));
-                    ui.label(RichText::new(text).size(15.5).strong());
-                }
-                if remove_button(ui, &format!("Remove box {name}")) {
-                    removed = Some(shown.id);
-                }
-                ui.end_row();
-                hidden |= found.is_some_and(|found| found.covered > 0);
-            }
-        });
-        if hidden {
-            ui.label("Pixels hidden by a mark or number are left out.");
-        }
-        if let Some(id) = removed {
-            self.boxes.retain(|b| b.id != id);
-        }
-        if self.boxes.len() > 1 && ui.button("Clear all boxes").clicked() {
-            self.boxes.clear();
-        }
-        let hint = "Drag inside a box to move it, or a corner to resize it.";
-        ui.label(RichText::new(hint).small());
-    }
-
     /// Tells how far the readings can be trusted.
-    fn check(&self) -> Result<String, String> {
+    pub fn check(&self) -> Result<String, String> {
         let Source::Estimated {
             photo,
             printed: text,
@@ -785,14 +672,8 @@ impl OpenPhoto {
     }
 }
 
-fn remove_button(ui: &mut Ui, name: &str) -> bool {
-    let button = ui.small_button("×");
-    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
-    button.on_hover_text(name).clicked()
-}
-
 /// Shift adds to the selection, as does Command on a Mac or Ctrl on Windows.
-fn adds_to_selection(ctx: &egui::Context) -> bool {
+pub fn adds_to_selection(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.modifiers.shift || i.modifiers.command)
 }
 
@@ -810,6 +691,6 @@ pub fn show(reading: Reading, unit: Unit) -> String {
     format!("{limit}{:.1} {}", reading.temperature, unit.symbol())
 }
 
-fn at_least(gradient: Gradient) -> &'static str {
+pub fn at_least(gradient: Gradient) -> &'static str {
     if gradient.at_least { "≥ " } else { "" }
 }

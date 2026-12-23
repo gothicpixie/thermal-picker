@@ -21,6 +21,9 @@ Drop a photo on the window, choose **Open photo**, or copy a photo and choose
   them side by side. Drag inside a box to move it, or drag a corner to resize it.
 - **Printed on the photo** shows the temperatures the app read from the photo.
   If one is wrong or missing, type the right number.
+- **°F** and **°C** at the top change the unit of all readings.
+
+Make the window narrow and the readings move below the photo.
 
 ### Take a photo
 
@@ -121,7 +124,9 @@ time its temperatures are up to 25 °F off, so the app waits for that.
 
 ## Develop
 
-Needs Rust 1.92 or newer.
+Needs Rust 1.92 or newer. `src/app.rs` holds what is open and what the app can
+do with it. `src/app/layout.rs` and `src/panel.rs` lay out the window, with colours
+and fonts from `src/theme.rs` and buttons and cards from `src/widgets.rs`.
 
     cargo run --release            # start the app
     .claude/verify.sh              # formatting, lints and tests

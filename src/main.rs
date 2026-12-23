@@ -10,8 +10,15 @@ fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"));
     let viewport = egui::ViewportBuilder::default()
         .with_icon(icon.expect("assets/icon.png is a valid picture"))
-        .with_inner_size([1240.0, 780.0])
-        .with_min_inner_size([760.0, 480.0]);
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([380.0, 480.0]);
+    // On a Mac the window has no separate title bar: the app's own bar holds
+    // the three window buttons.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()

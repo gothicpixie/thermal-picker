@@ -1,29 +1,38 @@
 //! Where things go on the photo, and how they are drawn there.
 
+use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke,
-    StrokeKind, TextureId, Vec2, vec2,
+    Align2, Color32, CursorIcon, Galley, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId,
+    Vec2, vec2,
 };
 
 use crate::photo::{COLUMNS, HEIGHT, ROWS, WIDTH};
 use crate::temperatures::Selection;
+use crate::theme;
 
-pub const LIGHT_GREEN: Color32 = Color32::from_rgb(120, 235, 150);
-pub const LIGHT_RED: Color32 = Color32::from_rgb(255, 135, 125);
-pub const YELLOW: Color32 = Color32::from_rgb(255, 210, 60);
-pub const BLUE: Color32 = Color32::from_rgb(90, 200, 255);
-/// How close to a spot or a box's corner, in points, the pointer grabs it.
-pub const REACH: f32 = 10.0;
+/// How close to a spot or a box's corner, in points, a mouse grabs it.
+const REACH: f32 = 10.0;
+/// The same for a finger.
+const FINGER_REACH: f32 = 20.0;
 /// Between a tag's text and its edge.
-const PADDING: Vec2 = vec2(6.0, 3.0);
+const PADDING: Vec2 = vec2(8.0, 4.0);
+/// Behind tags and around marks, to set them off from any photo.
+const SHADE: Color32 = Color32::from_rgba_premultiplied(10, 11, 13, 215);
 
 /// Where the photo is on screen.
 #[derive(Clone, Copy)]
 pub struct View {
     pub area: Rect,
+    /// How close to something it can be grabbed.
+    pub reach: f32,
 }
 
 impl View {
+    pub fn new(area: Rect, by_finger: bool) -> Self {
+        let reach = if by_finger { FINGER_REACH } else { REACH };
+        Self { area, reach }
+    }
+
     /// Size of a sensor pixel on screen.
     fn cell(self) -> f32 {
         self.area.width() / COLUMNS as f32
@@ -60,10 +69,13 @@ impl View {
         let falling = CursorIcon::ResizeNwSe;
         let rising = CursorIcon::ResizeNeSw;
         let cursors = [falling, rising, falling, rising];
-        corners(self.selection_area(selection))
+        let area = self.selection_area(selection);
+        // Leave some of a small box to move it by.
+        let reach = self.reach.min((area.size().min_elem() / 3.0).max(REACH));
+        corners(area)
             .into_iter()
             .zip(cursors.into_iter().zip(opposites))
-            .find(|(corner, _)| corner.distance(at) <= REACH)
+            .find(|(corner, _)| corner.distance(at) <= reach)
             .map(|(_, found)| found)
     }
 }
@@ -75,9 +87,23 @@ pub fn fit(room: Rect) -> Rect {
     Rect::from_center_size(room.center(), photo * scale)
 }
 
-pub fn draw_photo(painter: &Painter, area: Rect, texture: TextureId) {
+pub fn draw_photo(painter: &Painter, area: Rect, texture: TextureId, round: f32) {
     let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    painter.image(texture, area, whole, Color32::WHITE);
+    let photo = RectShape::filled(area, round, Color32::WHITE);
+    painter.add(photo.with_texture(texture, whole));
+}
+
+/// Marks the highest or lowest pixel of a box.
+pub fn draw_point(painter: &Painter, at: Pos2, colour: Color32) {
+    painter.circle_filled(at, 6.0, SHADE);
+    painter.circle_filled(at, 4.0, colour);
+}
+
+/// Marks a spot.
+pub fn draw_ring(painter: &Painter, at: Pos2, colour: Color32) {
+    painter.circle_stroke(at, 7.5, Stroke::new(4.5, SHADE));
+    painter.circle_stroke(at, 7.5, Stroke::new(2.0, colour));
+    painter.circle_filled(at, 1.5, colour);
 }
 
 /// Clockwise from the top left.
@@ -92,30 +118,25 @@ pub fn corners(area: Rect) -> [Pos2; 4] {
 
 /// A box's outline, corner handles and name.
 pub fn draw_outline(painter: &Painter, outline: Rect, name: &str) {
-    for (width, colour) in [(4.0, Color32::from_black_alpha(160)), (2.0, YELLOW)] {
+    for (width, colour) in [(4.0, Color32::from_black_alpha(110)), (1.75, theme::BOX)] {
         let line = Stroke::new(width, colour);
-        painter.rect_stroke(outline, 0.0, line, StrokeKind::Middle);
+        painter.rect_stroke(outline, 2.0, line, StrokeKind::Middle);
     }
     for corner in corners(outline) {
-        let handle = Rect::from_center_size(corner, Vec2::splat(9.0));
-        painter.rect_filled(handle, 1.0, Color32::BLACK);
-        painter.rect_filled(handle.shrink(1.5), 1.0, YELLOW);
+        painter.circle_filled(corner, 5.5, SHADE);
+        painter.circle_filled(corner, 4.25, theme::BOX);
+        painter.circle_filled(corner, 2.25, Color32::WHITE);
     }
     // Above the top left corner, or inside it at the top of the photo.
     let size = vec2(20.0, 20.0);
-    let mut badge = Rect::from_min_size(outline.min - vec2(1.0, size.y + 6.0), size);
+    let mut badge = Rect::from_min_size(outline.min - vec2(1.0, size.y + 8.0), size);
     if badge.top() < painter.clip_rect().top() {
-        badge = Rect::from_min_size(outline.min + vec2(7.0, 7.0), size);
+        badge = Rect::from_min_size(outline.min + vec2(8.0, 8.0), size);
     }
-    painter.rect_filled(badge, 4.0, YELLOW);
-    let font = FontId::proportional(15.0);
-    painter.text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        name,
-        font,
-        Color32::BLACK,
-    );
+    painter.rect_filled(badge.expand(1.0), 6.0, SHADE);
+    painter.rect_filled(badge, 5.0, theme::BOX);
+    let (middle, font) = (Align2::CENTER_CENTER, theme::bold(12.5));
+    painter.text(badge.center(), middle, name, font, Color32::BLACK);
 }
 
 /// A dotted line between two spots, leaving their circles free.
@@ -124,13 +145,8 @@ pub fn draw_dots(painter: &Painter, a: Pos2, b: Pos2) {
     if a.distance(b) < 2.0 * 12.0 {
         return;
     }
-    for (radius, colour) in [(3.2, Color32::from_black_alpha(200)), (2.1, BLUE)] {
-        painter.extend(Shape::dotted_line(
-            &[a + gap, b - gap],
-            colour,
-            10.0,
-            radius,
-        ));
+    for (radius, colour) in [(2.9, SHADE), (1.8, theme::SPOT)] {
+        painter.extend(Shape::dotted_line(&[a + gap, b - gap], colour, 8.0, radius));
     }
 }
 
@@ -142,7 +158,7 @@ pub fn draw_line_tag(painter: &Painter, a: Pos2, b: Pos2, text: &str, taken: &mu
     let beside = beside.into_iter().flatten().map(|y| Pos2::new(x, y));
     let ends = [a, b].map(|end| Rect::from_center_size(end, Vec2::splat(20.0)));
 
-    let area = text_box(painter, text, BLUE, |size| {
+    let area = text_box(painter, text, theme::SPOT, |size| {
         let photo = painter.clip_rect();
         let places = on_line.into_iter().chain(beside);
         let corner = |middle: Pos2| (middle - size / 2.0).clamp(photo.min, photo.max - size);
@@ -168,7 +184,7 @@ pub fn draw_average_tag(
     taken: &[Rect],
 ) -> Option<Rect> {
     let photo = painter.clip_rect();
-    let text = painter.layout_no_wrap(text.into(), FontId::proportional(15.0), YELLOW);
+    let text = painter.layout_no_wrap(text.into(), theme::bold(13.0), theme::BOX);
     let size = text.size() + PADDING * 2.0;
     let left = (outline.center().x - size.x / 2.0).clamp(photo.left(), photo.right() - size.x);
     let below = outline.bottom() + 7.0;
@@ -202,7 +218,7 @@ fn text_box(
     colour: Color32,
     place: impl FnOnce(Vec2) -> Pos2,
 ) -> Rect {
-    let text = painter.layout_no_wrap(text.into(), FontId::proportional(15.0), colour);
+    let text = painter.layout_no_wrap(text.into(), theme::bold(13.0), colour);
     let size = text.size() + PADDING * 2.0;
     let area = Rect::from_min_size(place(size), size);
     draw_text(painter, area, text);
@@ -210,7 +226,6 @@ fn text_box(
 }
 
 fn draw_text(painter: &Painter, area: Rect, text: std::sync::Arc<Galley>) {
-    let shade = Color32::from_black_alpha(200);
-    painter.rect_filled(area, CornerRadius::same(4), shade);
+    painter.rect_filled(area, 6.0, SHADE);
     painter.galley(area.min + PADDING, text, Color32::WHITE);
 }

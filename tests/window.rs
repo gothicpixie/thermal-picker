@@ -40,6 +40,10 @@ fn window_in(folder: &Path, camera: Driver) -> Harness<'static, App> {
         .build_eframe(|cc| App::new(&cc.egui_ctx, outside))
 }
 
+fn width_of(window: &Harness<App>, name: &str) -> f32 {
+    window.get_by_label(name).rect().width()
+}
+
 fn click_button(window: &mut Harness<App>, name: &str) {
     window.get_by_role_and_label(Role::Button, name).click();
     window.step();
@@ -104,15 +108,14 @@ fn drag(window: &mut Harness<App>, from: (f32, f32), to: (f32, f32)) {
 #[test]
 fn clicking_a_photo_reads_its_temperature() {
     let mut window = window();
-    window.get_by_label_contains("Drop a thermal photo here, or choose Open photo.");
+    window.get_by_role_and_label(Role::Button, "Open a photo");
     drop_file(&mut window, &photo("room"));
     window.get_by_label_contains("Check passed.");
 
     // From truth.json: 79.085 °F at 149, 53.
     click_cell(&mut window, 149.0, 53.0);
     window.get_by_label("79.1 °F");
-    let show_in_celsius = window.get_all_by_label("°C").next().unwrap();
-    show_in_celsius.click();
+    window.get_by_label("Show in °C").click();
     window.run();
     window.get_by_label("26.2 °C");
 }
@@ -123,7 +126,7 @@ fn spots_can_be_added_moved_and_removed() {
     drop_file(&mut window, &photo("room"));
     click_cell(&mut window, 20.0, 20.0);
     click_cell(&mut window, 149.0, 53.0);
-    window.get_by_label("Spot 2:  79.1 °F");
+    window.get_by_label("Spot 2: 79.1 °F");
     // 37 pixels up, to where truth.json says 76.335 °F.
     for _ in 0..3 {
         window.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
@@ -133,7 +136,7 @@ fn spots_can_be_added_moved_and_removed() {
         window.key_press(Key::ArrowUp);
         window.run();
     }
-    window.get_by_label("Spot 2:  76.3 °F");
+    window.get_by_label("Spot 2: 76.3 °F");
 
     // Clicking next to a spot selects it instead of adding another.
     click_cell(&mut window, 21.0, 19.0);
@@ -142,10 +145,81 @@ fn spots_can_be_added_moved_and_removed() {
 
     window.key_press(Key::Delete);
     window.run();
-    assert!(window.query_by_label_contains("Spot 1:").is_none());
+    assert!(window.query_by_label("Spot 1").is_none());
     window.get_by_label("Remove spot 2").click();
     window.run();
-    window.get_by_label_contains("Click anywhere on the photo");
+    window.get_by_label_contains("Click the photo to read");
+}
+
+#[test]
+fn a_click_may_take_its_time() {
+    let mut window = window();
+    drop_file(&mut window, &photo("room"));
+    // Held for a while on one pixel, outside and then inside a box.
+    let area = window.get_by_label("Photo").rect();
+    let at = area.min + vec2(149.5, 53.5) * (area.width() / 256.0);
+    window.drag_at(at);
+    window.run_steps(1);
+    // Without any movement, the window is not even redrawn.
+    window.input_mut().time = Some(100.0);
+    window.drop_at(at);
+    window.run();
+    window.get_by_label("79.1 °F");
+    drag(&mut window, (190.0, 100.0), (250.0, 180.0));
+    drag(&mut window, (220.0, 140.0), (220.0, 140.0));
+    window.get_by_label_contains("Spot 2: ");
+    window.get_by_label("61 × 81 px");
+    // Away and back again is a drag, not a click.
+    let area = window.get_by_label("Photo").rect();
+    let at = |column: f32| area.min + vec2(column, 20.0) * (area.width() / 256.0);
+    window.hover_at(at(30.5));
+    window.drag_at(at(30.5));
+    for column in [50.5, 30.5] {
+        window.hover_at(at(column));
+        window.run();
+    }
+    window.drop_at(at(30.5));
+    window.run();
+    assert!(window.query_by_label_contains("Spot 3: ").is_none());
+}
+
+#[test]
+fn a_narrow_window_has_everything_too() {
+    let mut window = window();
+    window.set_size(vec2(390.0, 844.0));
+    window.run();
+    window.get_by_role_and_label(Role::Button, "Open a photo");
+    drop_file(&mut window, &photo("room"));
+    assert!(width_of(&window, "Photo") > 350.0);
+    click_cell(&mut window, 149.0, 53.0);
+    window.get_by_label("79.1 °F");
+    drag(&mut window, (150.0, 100.0), (250.0, 170.0));
+    window.get_by_label("101 × 71 px");
+    window.get_by_role_and_label(Role::Button, "Export…");
+    click_button(&mut window, "Take photo…");
+    wait_for(&mut window, "The thermal camera was not found.");
+}
+
+#[test]
+fn messages_can_be_closed_and_good_news_leaves_by_itself() {
+    let folder = folder();
+    let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
+    drop_file(&mut window, &photo("room"));
+    let passes = |window: &mut Harness<App>, seconds: usize| {
+        window.run();
+        window.run_steps(seconds * 4); // Each step counts as a quarter of a second.
+    };
+    window.state_mut().export_to(&folder.join("result"));
+    passes(&mut window, 5);
+    window.get_by_label("Exported result.png and result.csv");
+    passes(&mut window, 10);
+    assert!(window.query_by_label_contains("Exported").is_none());
+
+    drop_file(&mut window, Path::new("missing.jpg"));
+    passes(&mut window, 60);
+    window.get_by_label("missing.jpg could not be opened: the file is not there.");
+    click_button(&mut window, "Close message");
+    assert!(window.query_by_label_contains("missing.jpg").is_none());
 }
 
 #[test]
@@ -154,28 +228,28 @@ fn a_box_shows_its_highest_and_lowest_temperature() {
     drop_file(&mut window, &photo("room"));
     window.get_by_label_contains("Drag across the photo");
     drag(&mut window, (150.0, 20.0), (250.0, 90.0));
-    window.get_by_label("101×71");
+    window.get_by_label("101 × 71 px");
     // From truth.json: 75.92 to 80.086 °F.
     window.get_by_label("75.9 °F");
     window.get_by_label("80.1 °F");
     window.get_by_label("77.9 °F"); // The average is 77.926.
-    window.get_by_label_contains("Click anywhere on the photo"); // No spot was added.
+    window.get_by_label_contains("Click the photo to read"); // No spot was added.
 
     // Drag it from the inside onto the red mark: same size, new highest.
     drag(&mut window, (200.0, 50.0), (55.0, 145.0));
-    window.get_by_label("101×71");
+    window.get_by_label("101 × 71 px");
     window.get_by_label("89.7 °F");
     window.get_by_label("Pixels hidden by a mark or number are left out.");
 
     // It now covers 5, 115 to 105, 185. Pull its top left corner in.
     drag(&mut window, (5.0, 115.0), (80.0, 150.0));
-    window.get_by_label("26×36");
+    window.get_by_label("26 × 36 px");
     assert!(window.query_by_label("89.7 °F").is_none());
 
     // A click inside still reads a single pixel.
     click_cell(&mut window, 90.0, 170.0);
     window.get_by_label("Spot 1");
-    window.get_by_label("26×36");
+    window.get_by_label("26 × 36 px");
 }
 
 #[test]
@@ -185,16 +259,20 @@ fn several_boxes_can_be_compared() {
     drag(&mut window, (150.0, 20.0), (250.0, 90.0));
     drag(&mut window, (140.0, 120.0), (199.0, 169.0));
     drag(&mut window, (60.0, 60.0), (41.0, 51.0)); // Backwards works too.
-    for (name, size) in [("A", "101×71"), ("B", "60×50"), ("C", "20×10")] {
+    for (name, size) in [
+        ("A", "101 × 71 px"),
+        ("B", "60 × 50 px"),
+        ("C", "20 × 10 px"),
+    ] {
         window.get_by_label(name);
         window.get_by_label(size);
     }
 
     // Resizing B leaves the others alone.
     drag(&mut window, (199.0, 169.0), (250.0, 190.0));
-    window.get_by_label("111×71");
-    window.get_by_label("101×71");
-    window.get_by_label("20×10");
+    window.get_by_label("111 × 71 px");
+    window.get_by_label("101 × 71 px");
+    window.get_by_label("20 × 10 px");
     // From truth.json, A and B: up to 80.086 and 80.159, both from 75.92 °F.
     assert_eq!(window.query_all_by_label("75.9 °F").count(), 2);
     let highest = ["80.1 °F", "80.2 °F"].map(|t| window.query_all_by_label(t).count());
@@ -202,7 +280,7 @@ fn several_boxes_can_be_compared() {
 
     window.get_by_label("Remove box A").click();
     window.run();
-    assert!(window.query_by_label("101×71").is_none());
+    assert!(window.query_by_label("101 × 71 px").is_none());
     window.get_by_label("B");
     drag(&mut window, (20.0, 100.0), (30.0, 105.0));
     window.get_by_label("D");
@@ -224,8 +302,7 @@ fn selected_spots_show_the_gradient_between_them() {
     window.get_by_label("0.04 °F/px");
     window.get_by_label("111 px");
 
-    let show_in_celsius = window.get_all_by_label("°C").next().unwrap();
-    show_in_celsius.click();
+    window.get_by_label("Show in °C").click();
     window.run();
     window.get_by_label("+2.4 °C");
 
@@ -260,26 +337,26 @@ fn spots_can_be_dragged_to_a_new_place() {
 
     // From truth.json: 77.186 °F at 20, 53 and 81.489 °F at 20, 164.
     drag(&mut window, (200.0, 100.0), (20.0, 164.0));
-    window.get_by_label("Spot 2:  81.5 °F");
+    window.get_by_label("Spot 2: 81.5 °F");
     window.get_by_label("+4.3 °F"); // Both stay selected, and the line follows.
     window.get_by_label("111 px");
     window.get_by_label_contains("Drag across the photo"); // No box was drawn.
 
     // Grabbed off its middle, it moves by as much as the pointer does.
     drag(&mut window, (21.0, 54.0), (150.0, 54.0));
-    window.get_by_label("Spot 1:  79.1 °F"); // 79.085 °F at 149, 53.
+    window.get_by_label("Spot 1: 79.1 °F"); // 79.085 °F at 149, 53.
     window.get_by_label("Spot 1"); // The dragged spot is the one arrow keys move.
 
     // Dragging a spot that is not selected selects only that one.
     click_cell(&mut window, 230.0, 30.0);
     drag(&mut window, (20.0, 164.0), (20.0, 90.0));
     window.get_by_label("Spot 2");
-    window.get_by_label("Spot 2:  77.1 °F"); // 77.133 °F at 20, 90.
+    window.get_by_label("Spot 2: 77.1 °F"); // 77.133 °F at 20, 90.
     assert!(window.query_by_label("Gradient").is_none());
 
     // Inside a box, and past the photo's edge: the spot moves, the box stays.
     drag(&mut window, (5.0, 80.0), (60.0, 100.0));
-    window.get_by_label("56×21");
+    window.get_by_label("56 × 21 px");
     let readings = |window: &Harness<App>| {
         let labels = window.query_all_by_label_contains("°F");
         labels.filter_map(|label| label.value()).collect::<Vec<_>>()
@@ -287,13 +364,13 @@ fn spots_can_be_dragged_to_a_new_place() {
     drag(&mut window, (20.0, 90.0), (-30.0, 90.0));
     drag(&mut window, (0.0, 90.0), (20.0, 90.0));
     let before = readings(&window);
-    window.get_by_label("Spot 2:  77.1 °F");
-    window.get_by_label("56×21");
+    window.get_by_label("Spot 2: 77.1 °F");
+    window.get_by_label("56 × 21 px");
 
     // The box still moves on its own, leaving the spot behind.
     drag(&mut window, (45.0, 95.0), (45.0, 150.0));
-    window.get_by_label("Spot 2:  77.1 °F");
-    window.get_by_label("56×21");
+    window.get_by_label("Spot 2: 77.1 °F");
+    window.get_by_label("56 × 21 px");
     assert_ne!(readings(&window), before);
 }
 
@@ -348,7 +425,7 @@ fn a_spot_too_hot_for_the_photo_is_explained() {
     assert!(window.query_by_label_contains("Check passed").is_none());
     // Beside the red mark, on the white spot around it.
     click_cell(&mut window, 194.0, 126.0);
-    window.get_by_label_contains("Spot 1:  ≥ ");
+    window.get_by_label_contains("≥ ");
     click_cell_with(&mut window, 20.0, 164.0, Modifiers::SHIFT);
     window.get_by_label_contains("≥ -");
 
@@ -385,8 +462,9 @@ fn spots_boxes_and_corrections_are_there_the_next_time() {
     window.event(Event::Text("1".into()));
     window.run();
     let has_everything = |window: &Harness<App>| {
-        window.get_by_label("Spot 1:  79.1 °F");
-        window.get_by_label("101×71");
+        window.get_by_label("Spot 1");
+        window.get_by_label("79.1 °F");
+        window.get_by_label("101 × 71 px");
         let centre = window.get_by_role_and_label(Role::TextInput, "Centre");
         centre.value().unwrap().contains('1') && centre.value().unwrap().len() == 5
     };
@@ -394,7 +472,7 @@ fn spots_boxes_and_corrections_are_there_the_next_time() {
 
     // Another photo starts empty.
     drop_file(&mut window, &photo("black_hot"));
-    assert!(window.query_by_label_contains("Spot 1:").is_none());
+    assert!(window.query_by_label("Spot 1").is_none());
     drop(window);
 
     // The same photo under another name, after restarting the app.
@@ -409,8 +487,8 @@ fn spots_boxes_and_corrections_are_there_the_next_time() {
 
     let mut window = window_in(&folder, no_camera);
     drop_file(&mut window, &photo("room"));
-    window.get_by_label("101×71");
-    assert!(window.query_by_label_contains("Spot 1:").is_none());
+    window.get_by_label("101 × 71 px");
+    assert!(window.query_by_label("Spot 1").is_none());
 }
 
 /// A camera that sees 20 °C on the left, 0.25 °C more with every pixel to the
@@ -466,7 +544,7 @@ fn a_photo_taken_with_the_camera_keeps_its_temperatures() {
     // 18762 / 64 - 273.15 is 20.01 °C. 100 pixels to the right it is 45.01 °C,
     // or 113.01 °F.
     click_cell(&mut window, 100.0, 50.0);
-    window.get_by_label("Spot 1:  113.0 °F");
+    window.get_by_label("113.0 °F");
 
     // The camera is still on, so the next photo needs no new start.
     click_button(&mut window, "Take photo…");
@@ -474,7 +552,7 @@ fn a_photo_taken_with_the_camera_keeps_its_temperatures() {
     window.key_press(Key::Escape);
     window.step();
     window.run();
-    window.get_by_label("Spot 1:  113.0 °F");
+    window.get_by_label("113.0 °F");
     assert_eq!(
         (on.load(Ordering::Relaxed), off.load(Ordering::Relaxed)),
         (1, 0)
@@ -492,7 +570,7 @@ fn a_photo_taken_with_the_camera_keeps_its_temperatures() {
     assert_eq!(files.len(), 1);
     let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
     drop_file(&mut window, &files[0]);
-    window.get_by_label("Spot 1:  113.0 °F");
+    window.get_by_label("113.0 °F");
     window.get_by_label("The camera measured the temperature of every pixel.");
 }
 
@@ -543,7 +621,7 @@ fn an_export_has_the_picture_and_a_table() {
     let picture = image::open(folder.join("result.png")).unwrap().to_rgb8();
     assert_eq!(picture.dimensions(), (2560, 1920));
     // The box's yellow left side, halfway down.
-    assert_eq!(picture.get_pixel(1500, 1100 / 2).0, [255, 210, 60]);
+    assert_eq!(picture.get_pixel(1500, 1100 / 2).0, [255, 210, 74]);
 
     // Never over the photo itself, or over a table nobody was asked about.
     let before = std::fs::read(&original).unwrap();

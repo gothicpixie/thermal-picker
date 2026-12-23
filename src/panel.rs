@@ -1,0 +1,285 @@
+//! The readings beside the photo.
+
+use eframe::egui::{
+    self, Align2, Color32, Label, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    WidgetType, vec2,
+};
+use egui_phosphor::regular as icons;
+
+use crate::open_photo::{MEASURED, OpenPhoto, Source, adds_to_selection, at_least, show};
+use crate::photo::{COLUMNS, ROWS};
+use crate::temperatures::{Reading, Selection, Summary, Unit};
+use crate::theme;
+use crate::widgets::{self, Tone};
+use crate::work::Spot;
+
+impl OpenPhoto {
+    pub fn panel(&mut self, ui: &mut Ui, unit: Unit) {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        self.spots_card(ui, unit);
+        self.compare_card(ui, unit);
+        self.boxes_card(ui, unit);
+        match &self.source {
+            Source::Estimated { .. } => self.printed_card(ui),
+            Source::Measured => self.whole_photo_card(ui, unit),
+        }
+    }
+
+    fn spots_card(&mut self, ui: &mut Ui, unit: Unit) {
+        let (mut chosen, mut removed, mut clear) = (None, None, false);
+        let many = self.spots.len() > 1;
+        let corner = |ui: &mut Ui| clear = many && quiet_button(ui, "Clear", "Clear all spots");
+        widgets::card(ui, "Spots", corner, |ui| {
+            let last = self.selected.last();
+            let Some(spot) = self.spots.iter().find(|s| Some(&s.number) == last) else {
+                let text = "Click the photo to read the temperature of a pixel.";
+                widgets::invitation(ui, icons::CURSOR_CLICK, text);
+                return;
+            };
+            ui.horizontal(|ui| {
+                let name = RichText::new(format!("Spot {}", spot.number));
+                ui.label(name.small().color(theme::SPOT));
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| {
+                    let name = format!("Remove spot {}", spot.number);
+                    if !many && widgets::remove_button(ui, &name) {
+                        removed = Some(spot.number);
+                    }
+                });
+            });
+            let reading = self.reading(spot.column, spot.row, unit);
+            let large = RichText::new(&reading).font(theme::bold(42.0));
+            ui.add(Label::new(large.color(theme::TEXT)).extend());
+            if reading == "covered" {
+                let text = "A mark or number is drawn over this pixel. Try one next to it.";
+                ui.label(RichText::new(text).small());
+            }
+            if many {
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for &spot in &self.spots {
+                    let selected = self.selected.contains(&spot.number);
+                    let reading = self.reading(spot.column, spot.row, unit);
+                    let (clicked, remove) = spot_row(ui, spot, &reading, selected);
+                    chosen = clicked.then_some(spot.number).or(chosen);
+                    removed = remove.then_some(spot.number).or(removed);
+                }
+            }
+        });
+        if clear {
+            self.spots.clear();
+            self.selected.clear();
+        }
+        if let Some(number) = removed {
+            self.remove_spot(number);
+        } else if let Some(number) = chosen {
+            self.select(number, adds_to_selection(ui.ctx()));
+        }
+    }
+
+    fn compare_card(&self, ui: &mut Ui, unit: Unit) {
+        let pairs = self.selected_pairs();
+        if pairs.is_empty() {
+            return;
+        }
+        widgets::card(
+            ui,
+            "Between spots",
+            |_| {},
+            |ui| {
+                let small = |text: String| RichText::new(text).size(12.5).color(theme::SOFT);
+                let table = egui::Grid::new("gradients").num_columns(4);
+                table.spacing(vec2(16.0, 6.0)).show(ui, |ui| {
+                    for title in ["Spots", "Change", "Gradient", "Distance"] {
+                        ui.label(RichText::new(title).small().color(theme::FAINT));
+                    }
+                    ui.end_row();
+                    for (a, b) in pairs {
+                        ui.label(small(format!("{} to {}", a.number, b.number)));
+                        if let Some(found) = self.gradient(a, b, unit) {
+                            let (symbol, least) = (unit.symbol(), at_least(found));
+                            let change = format!("{least}{:+.1} {symbol}", found.difference);
+                            let change = RichText::new(change).font(theme::bold(15.0));
+                            ui.label(change.color(theme::TEXT));
+                            let gradient = found.per_pixel();
+                            let gradient = gradient.map(|t| format!("{least}{t:.2} {symbol}/px"));
+                            ui.label(small(gradient.unwrap_or("–".into())));
+                            ui.label(small(format!("{:.0} px", found.distance)));
+                        } else {
+                            ui.label("no reading");
+                        }
+                        ui.end_row();
+                    }
+                });
+            },
+        );
+    }
+
+    fn boxes_card(&mut self, ui: &mut Ui, unit: Unit) {
+        let (mut removed, mut clear, mut covered) = (None, false, false);
+        let many = self.boxes.len() > 1;
+        let corner = |ui: &mut Ui| clear = many && quiet_button(ui, "Clear", "Clear all boxes");
+        widgets::card(ui, "Boxes", corner, |ui| {
+            if self.boxes.is_empty() {
+                let text = "Drag across the photo to find the highest, lowest and average \
+                            temperature of an area.";
+                widgets::invitation(ui, icons::BOUNDING_BOX, text);
+            }
+            for (i, shown) in self.boxes.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(3.0);
+                    ui.separator();
+                }
+                let (name, area) = (shown.name(), shown.area);
+                ui.horizontal(|ui| {
+                    let (badge, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                    ui.painter().rect_filled(badge, 5.0, theme::BOX);
+                    let label = RichText::new(&name).font(theme::bold(12.0));
+                    let label = Label::new(label.color(Color32::BLACK)).selectable(false);
+                    ui.put(badge, label);
+                    let (width, height) = (area.right - area.left + 1, area.bottom - area.top + 1);
+                    let size = format!("{width} × {height} px");
+                    ui.label(RichText::new(size).small().color(theme::FAINT));
+                    let right = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(right, |ui| {
+                        if widgets::remove_button(ui, &format!("Remove box {name}")) {
+                            removed = Some(shown.id);
+                        }
+                    });
+                });
+                let found = self.temperatures().and_then(|t| t.summary(area, unit));
+                let text = |reading: fn(Summary) -> Reading| {
+                    found.map_or("?".into(), |found| show(reading(found), unit))
+                };
+                let values = [
+                    ("Highest", theme::HOT, text(|f| f.highest.reading)),
+                    ("Lowest", theme::COLD, text(|f| f.lowest.reading)),
+                    ("Average", theme::BOX, text(|f| f.average)),
+                ];
+                widgets::values(ui, &values);
+                covered |= found.is_some_and(|found| found.covered > 0);
+            }
+            if covered {
+                ui.add_space(2.0);
+                let text = "Pixels hidden by a mark or number are left out.";
+                ui.label(RichText::new(text).small().color(theme::FAINT));
+            }
+        });
+        if clear {
+            self.boxes.clear();
+        }
+        if let Some(id) = removed {
+            self.boxes.retain(|b| b.id != id);
+        }
+    }
+
+    fn whole_photo_card(&self, ui: &mut Ui, unit: Unit) {
+        widgets::card(
+            ui,
+            "Whole photo",
+            |_| {},
+            |ui| {
+                let everything = Selection::between((0, 0), (COLUMNS - 1, ROWS - 1));
+                let found = self
+                    .temperatures()
+                    .and_then(|t| t.summary(everything, unit));
+                if let Some(found) = found {
+                    let values = [
+                        ("Highest", theme::HOT, show(found.highest.reading, unit)),
+                        ("Lowest", theme::COLD, show(found.lowest.reading, unit)),
+                        ("Average", theme::SOFT, show(found.average, unit)),
+                    ];
+                    widgets::values(ui, &values);
+                }
+                ui.add_space(6.0);
+                widgets::banner(ui, Tone::Good, MEASURED);
+            },
+        );
+    }
+
+    fn printed_card(&mut self, ui: &mut Ui) {
+        let check = self.check();
+        let Source::Estimated { printed, .. } = &mut self.source else {
+            return;
+        };
+        let corner = |ui: &mut Ui| widgets::unit_switch(ui, &mut printed.unit, "Printed in");
+        let fields = [
+            ("Hottest", theme::HOT, &mut printed.hottest),
+            ("Centre", theme::TEXT, &mut printed.centre),
+            ("Coldest", theme::COLD, &mut printed.coldest),
+        ];
+        widgets::card(ui, "Printed on the photo", corner, |ui| {
+            ui.columns(fields.len(), |columns| {
+                for (ui, (name, colour, text)) in columns.iter_mut().zip(fields) {
+                    let label = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (area, _) = ui.allocate_exact_size(vec2(7.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(area.center(), 3.5, colour);
+                        ui.label(RichText::new(name).small().color(theme::SOFT))
+                    });
+                    let edit = egui::TextEdit::singleline(text)
+                        .font(theme::bold(14.0))
+                        .hint_text(RichText::new("Not read").font(theme::body(13.0)))
+                        .margin(vec2(9.0, 6.0))
+                        .desired_width(f32::INFINITY);
+                    ui.add(edit).labelled_by(label.inner.id);
+                }
+            });
+            ui.add_space(6.0);
+            match check {
+                Ok(text) => widgets::banner(ui, Tone::Good, &text),
+                Err(text) => widgets::banner(ui, Tone::Warning, &text),
+            }
+        });
+    }
+}
+
+/// Returns whether it was clicked, and whether it is to be removed.
+fn spot_row(ui: &mut Ui, spot: Spot, reading: &str, selected: bool) -> (bool, bool) {
+    let size = vec2(ui.available_width(), 32.0);
+    let (area, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        let name = format!("Spot {}: {reading}", spot.number);
+        WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name)
+    });
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(area, 7.0, theme::tint(theme::SPOT));
+    } else if response.hovered() {
+        painter.rect_filled(area, 7.0, theme::RAISED);
+    }
+    if response.has_focus() {
+        let ring = Stroke::new(1.5, theme::SOFT);
+        painter.rect_stroke(area, 7.0, ring, StrokeKind::Inside);
+    }
+    let chip = area.left_center() + vec2(18.0, 0.0);
+    let colour = if selected { theme::SPOT } else { theme::SOFT };
+    painter.circle_stroke(chip, 9.0, Stroke::new(1.5, colour));
+    let (middle, font) = (Align2::CENTER_CENTER, theme::bold(11.0));
+    painter.text(chip, middle, spot.number, font, colour);
+    let left = area.left_center() + vec2(36.0, 0.0);
+    let name = format!("Spot {}", spot.number);
+    painter.text(
+        left,
+        Align2::LEFT_CENTER,
+        name,
+        theme::body(13.5),
+        theme::SOFT,
+    );
+    let right = area.right_center() - vec2(36.0, 0.0);
+    let font = theme::bold(14.0);
+    painter.text(right, Align2::RIGHT_CENTER, reading, font, theme::TEXT);
+
+    let place =
+        egui::Rect::from_center_size(area.right_center() - vec2(17.0, 0.0), Vec2::splat(24.0));
+    let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    let removed = widgets::remove_button(&mut corner, &format!("Remove spot {}", spot.number));
+    (response.clicked(), removed)
+}
+
+fn quiet_button(ui: &mut Ui, text: &str, name: &str) -> bool {
+    let button = Label::new(RichText::new(text).small().color(theme::SOFT));
+    let response = ui.add(button.selectable(false).sense(Sense::click()));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    response.on_hover_text(name).clicked()
+}

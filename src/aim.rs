@@ -1,17 +1,22 @@
 //! What the camera sees, to aim it before taking a photo.
 
+use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, FontId, Key, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, ColorImage, Key, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
+    Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, vec2,
 };
+use egui_phosphor::regular as icons;
 
 use crate::camera::{Camera, CameraError, Driver, Frame, Sight};
 use crate::photo::{COLUMNS, ROWS};
 use crate::temperatures::{Selection, Unit};
+use crate::theme;
 use crate::view::{self, View};
+use crate::widgets::{self, Look};
 
 /// Starting the camera takes 20 seconds, so it stays on for the next photo.
 const STAYS_ON: Duration = Duration::from_secs(300);
@@ -89,55 +94,128 @@ impl Aim {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, unit: Unit) -> Option<Choice> {
-        let mut choice = None;
-        let ready = self.sight.as_ref().filter(|sight| sight.warm_up >= 1.0);
-        let is_ready = ready.is_some();
-        egui::Panel::bottom("aim").show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let take = ui.add_enabled(is_ready, egui::Button::new("Take photo"));
-                if is_ready && !self.was_ready {
-                    // So that the space bar and Enter take the photo.
-                    take.request_focus();
-                }
-                if take.clicked() {
-                    choice = ready.map(|sight| Choice::Take(sight.frame.clone()));
-                }
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    choice = Some(Choice::Cancel);
-                }
-                if is_ready {
-                    ui.label("Aim the camera, then take the photo.");
-                } else {
-                    let progress = self.sight.as_ref().map_or(0.0, |sight| sight.warm_up);
-                    ui.add(egui::ProgressBar::new(progress).desired_width(120.0));
-                    ui.label("The camera is calibrating itself. This takes about 20 seconds.");
-                }
-            });
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
-            let area = view::fit(ui.available_rect_before_wrap());
-            let response = ui.allocate_rect(area, egui::Sense::hover());
-            response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "Camera"));
-            let painter = ui.painter_at(area);
-            let (Some(texture), Some(sight)) = (&self.texture, &self.sight) else {
-                painter.text(
-                    area.center(),
-                    Align2::CENTER_CENTER,
-                    "Starting the camera…",
-                    FontId::proportional(20.0),
-                    ui.visuals().weak_text_color(),
-                );
-                return;
-            };
-            view::draw_photo(&painter, area, texture.id());
-            if sight.warm_up >= 1.0 {
-                draw_temperatures(&painter, View { area }, &sight.frame, unit);
+        const CONTROLS: f32 = 116.0;
+        let progress = self.sight.as_ref().map_or(0.0, |sight| sight.warm_up);
+        let is_ready = progress >= 1.0;
+        let whole = ui.available_rect_before_wrap();
+        let (above, below) = whole.split_top_bottom_at_y(whole.bottom() - CONTROLS);
+
+        let area = view::fit(above);
+        let response = ui.allocate_rect(area, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "Camera"));
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 8.0, theme::SURFACE);
+        if let (Some(texture), Some(sight)) = (&self.texture, &self.sight) {
+            view::draw_photo(&painter, area, texture.id(), 8.0);
+            if is_ready {
+                draw_temperatures(&painter, View::new(area, false), &sight.frame, unit);
             }
-        });
+        } else {
+            let place = Rect::from_center_size(area.center(), Vec2::splat(28.0));
+            egui::Spinner::new().color(theme::SOFT).paint_at(ui, place);
+        }
+        let (state, colour) = if is_ready {
+            ("Ready", theme::COLD)
+        } else {
+            ("Calibrating", theme::WARNING)
+        };
+        draw_state(&painter, area.left_top() + vec2(12.0, 12.0), state, colour);
+
+        let mut choice = None;
+        let middle = Pos2::new(below.center().x, below.top() + 50.0);
+        let shutter = shutter(ui, middle, progress);
+        if is_ready && !self.was_ready {
+            // So that the space bar and Enter take the photo.
+            shutter.request_focus();
+        }
         self.was_ready = is_ready;
+        if shutter.clicked() && is_ready {
+            choice = self.sight.as_ref().map(|s| Choice::Take(s.frame.clone()));
+        }
+        let place = Rect::from_center_size(middle - vec2(104.0, 0.0), vec2(90.0, 32.0));
+        let cancel = ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
+            widgets::button(ui, icons::X, "Cancel", Look::Normal, true).clicked()
+        });
+        if cancel.inner || ui.input(|i| i.key_pressed(Key::Escape)) {
+            choice = Some(Choice::Cancel);
+        }
+        let hint = if is_ready {
+            "Aim the camera, then take the photo."
+        } else {
+            "The camera is calibrating itself. This takes about 20 seconds."
+        };
+        let place = Rect::from_center_size(middle + vec2(0.0, 52.0), vec2(below.width(), 18.0));
+        ui.put(
+            place,
+            egui::Label::new(RichText::new(hint).color(theme::SOFT)),
+        );
         choice
     }
+}
+
+/// The round button that takes the photo. Its ring fills up until it is ready.
+fn shutter(ui: &mut Ui, middle: Pos2, progress: f32) -> Response {
+    const RADIUS: f32 = 31.0;
+    let is_ready = progress >= 1.0;
+    let area = Rect::from_center_size(middle, Vec2::splat(RADIUS * 2.0 + 4.0));
+    let sense = if is_ready {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(area, ui.id().with("shutter"), sense);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, is_ready, "Take photo"));
+
+    let painter = ui.painter();
+    let ring = |share: f32, colour: Color32| {
+        let steps = (share * 90.0).ceil() as usize;
+        let point = |i: usize| {
+            let turn = (i as f32 / steps as f32 * share - 0.25) * TAU;
+            middle + Vec2::angled(turn) * RADIUS
+        };
+        if steps > 0 {
+            let points = (0..=steps).map(point).collect();
+            painter.add(Shape::line(points, Stroke::new(3.5, colour)));
+        }
+    };
+    let (core, icon) = if is_ready {
+        (theme::ACCENT, theme::ON_ACCENT)
+    } else {
+        (theme::CARD, theme::FAINT)
+    };
+    if is_ready {
+        let colour = if response.has_focus() || response.hovered() {
+            Color32::WHITE
+        } else {
+            theme::SOFT
+        };
+        painter.circle_stroke(middle, RADIUS, Stroke::new(3.5, colour));
+    } else {
+        painter.circle_stroke(middle, RADIUS, Stroke::new(3.5, theme::LINE));
+        // Frames come 25 times a second, but the ring should not jump.
+        let id = response.id.with("progress");
+        ring(
+            ui.ctx().animate_value_with_time(id, progress, 0.4),
+            theme::ACCENT,
+        );
+    }
+    let pressed = ui
+        .ctx()
+        .animate_bool(response.id, response.is_pointer_button_down_on());
+    painter.circle_filled(middle, RADIUS - 6.0 - 2.0 * pressed, core);
+    let (centre, font) = (Align2::CENTER_CENTER, theme::body(24.0));
+    painter.text(middle, centre, icons::CAMERA, font, icon);
+    response
+}
+
+/// A small tag with a coloured dot in the corner of the picture.
+fn draw_state(painter: &egui::Painter, at: Pos2, text: &str, colour: Color32) {
+    let text = painter.layout_no_wrap(text.into(), theme::bold(12.5), Color32::WHITE);
+    let size = text.size() + vec2(32.0, 10.0);
+    let area = Rect::from_min_size(at, size);
+    painter.rect_filled(area, size.y / 2.0, Color32::from_black_alpha(190));
+    painter.circle_filled(area.left_center() + vec2(14.0, 0.0), 4.0, colour);
+    painter.galley(area.min + vec2(23.0, 5.0), text, Color32::WHITE);
 }
 
 /// The highest, lowest and middle temperature.
@@ -147,13 +225,9 @@ fn draw_temperatures(painter: &egui::Painter, view: View, frame: &Frame, unit: U
     let Some(found) = temperatures.summary(everything, unit) else {
         return;
     };
-    for (pixel, colour) in [
-        (found.highest, view::LIGHT_RED),
-        (found.lowest, view::LIGHT_GREEN),
-    ] {
+    for (pixel, colour) in [(found.highest, theme::HOT), (found.lowest, theme::COLD)] {
         let at = view.cell_area(pixel.column, pixel.row).center();
-        painter.circle_filled(at, 5.5, Color32::BLACK);
-        painter.circle_filled(at, 4.0, colour);
+        view::draw_point(painter, at, colour);
         let text = crate::open_photo::show(pixel.reading, unit);
         view::draw_tag(painter, at, 0.0, &text, colour);
     }

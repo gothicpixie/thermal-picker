@@ -1,6 +1,6 @@
 [package]
 name = "thermal-picker"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Take or open a photo from an HTi thermal camera and read the temperature of any pixel"
@@ -11,6 +11,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crc32fast = "1"
 dirs = "6"
 eframe = "0.35"
+egui-phosphor = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rfd = "0.17"
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +34,13 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = [
     "dispatch2",
     "objc2-core-media",
     "objc2-core-video",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+    "NSToolbar",
+    "NSWindow",
 ] }
 objc2-core-foundation = "0.3"
 objc2-core-media = { version = "0.3", default-features = false, features = [
