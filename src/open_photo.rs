@@ -284,6 +284,11 @@ impl OpenPhoto {
             return;
         }
         let picture = match self.brightness.draw() {
+            // Quick to make. The difference hardly shows while it changes.
+            Some(brightness) if self.brightness.is_being_dragged() => {
+                let sides = [self.size.columns, self.size.rows];
+                Arc::new(ColorImage::from_gray(sides, &brightness))
+            }
             Some(brightness) => {
                 let picture = enlarged(brightness, self.size).into_luma8();
                 let sides = [picture.width() as usize, picture.height() as usize];
@@ -929,5 +934,35 @@ mod tests {
         assert_ne!(id(&other, 19_000), id(&other, 20_000));
         // Work saved by version 0.5.0 is found by the picture alone.
         assert_eq!(id(&first, 19_000), work::name_for(&[0; 36]));
+    }
+
+    #[test]
+    fn a_camera_without_a_picture_of_its_own_gets_the_automatic_one() {
+        let cameras = Remembered::load(std::env::temp_dir().join("thermal-no-cameras"));
+        let open = |picture_row| {
+            let model = Arc::new(Model {
+                device: Some("Other".into()),
+                picture_row,
+                ..(*Model::first()).clone()
+            });
+            // A cold sky above a wall.
+            let columns = model.size.columns;
+            let number = |i: usize| match (i / columns, (i % columns) as u16) {
+                (0..90, column) => 14_000 + column,
+                (_, column) => 18_000 + column,
+            };
+            let raw = (0..model.size.pixels()).map(number).collect();
+            let picture = RgbImage::from_pixel(1280, 960, image::Rgb([7, 7, 7]));
+            let ctx = egui::Context::default();
+            let measured = Measured { model, raw };
+            OpenPhoto::from_camera(&ctx, String::new(), &picture, measured, &cameras)
+        };
+        let (own, automatic) = (open(Some(0)), open(None));
+        assert!(own.picture.pixels.iter().all(|pixel| pixel.r() == 7));
+        assert_eq!(automatic.picture.size, [1280, 960]);
+        let at = |column: usize| automatic.picture.pixels[800 * 1280 + column * 5 + 2].r();
+        assert!(at(240) - at(10) > 60, "{} to {}", at(10), at(240));
+        // The work on it is found by what is in the file.
+        assert_eq!(own.id, automatic.id);
     }
 }

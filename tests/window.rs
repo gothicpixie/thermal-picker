@@ -1052,7 +1052,7 @@ fn the_brightness_can_be_set() {
     type_brightness(&mut window, "Black (°C)", "100");
     window.key_press(Key::Enter);
     window.run();
-    window.get_by_label("White has to be warmer than black.");
+    window.get_by_label("White has to be at least 0.1\u{a0}°C warmer than black.");
     assert!(look(&mut window) > 250);
     type_brightness(&mut window, "White (°C)", "200,0");
     // Leaving the field is enough.
@@ -1072,6 +1072,27 @@ fn the_brightness_can_be_set() {
     let note = "Note,\"In the picture, 0.0 °C and colder is black, and 100.0 °C and warmer is \
                 white.\"\r\n";
     assert!(table(&folder).contains(note));
+
+    // 20.025 °C is 68.045 °F, and shown as 68.0.
+    for (name, text) in [("Black (°C)", "20.025"), ("White (°C)", "30")] {
+        type_brightness(&mut window, name, text);
+        window.key_press(Key::Enter);
+        window.run();
+    }
+    window.get_by_label("Show in °F").click();
+    window.run();
+    type_brightness(&mut window, "White (°F)", "68.1");
+    window.key_press(Key::Enter);
+    window.run();
+    assert!(window.query_by_label_contains("White has to").is_none());
+    assert_eq!(black_and_white(&window, "°F"), ["68.0", "68.1"]);
+    for (name, text) in [("White (°F)", "212"), ("Black (°F)", "32")] {
+        type_brightness(&mut window, name, text);
+        window.key_press(Key::Enter);
+        window.run();
+    }
+    window.get_by_label("Show in °C").click();
+    window.run();
 
     // Nonsense changes nothing, and Escape takes it back.
     for (text, problem) in [
@@ -1150,6 +1171,16 @@ fn the_brightness_can_be_dragged() {
     pull(&mut window, "Black handle", -width * 2.0);
     let [black, white] = numbers(&window);
     assert!((black - 20.0).abs() < 0.1 && (white - 83.75).abs() < 0.1);
+
+    // Dragging one uses what was just typed for the other.
+    type_brightness(&mut window, "Black (°C)", "30");
+    pull(&mut window, "White handle", -width / 4.0);
+    let [black, white] = numbers(&window);
+    assert!(
+        black == 30.0 && (white - 68.0).abs() < 2.0,
+        "{black} to {white}"
+    );
+    assert_eq!(brightness(&mut window, &folder, 0.12, 0.3), 0);
 
     // One that was typed far outside is as easy to bring back.
     type_brightness(&mut window, "White (°C)", "500");

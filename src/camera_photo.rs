@@ -44,6 +44,9 @@ pub fn enlarged(brightness: Vec<u8>, size: Size) -> DynamicImage {
     let small = GrayImage::from_raw(size.columns as u32, size.rows as u32, brightness);
     let small = small.expect("there is one brightness per pixel");
     let (width, height) = picture_size(size);
+    if (width, height) == small.dimensions() {
+        return small.into();
+    }
     DynamicImage::from(small).resize_exact(width, height, FilterType::CatmullRom)
 }
 

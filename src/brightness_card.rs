@@ -152,7 +152,7 @@ impl Brightness {
             self.fields(ui, shown, unit, by_finger);
             ui.add_space(4.0);
             if self.is_wrong {
-                widgets::banner(ui, Tone::Warning, self.problem());
+                widgets::banner(ui, Tone::Warning, &self.problem(unit));
             }
             let text = "Bring black and white closer together to see small differences. The \
                         readings stay the same.";
@@ -161,7 +161,7 @@ impl Brightness {
         if start_over {
             self.choose(None);
         }
-        if self.is_changed {
+        if self.is_changed || start_over {
             ui.ctx().request_repaint();
         }
     }
@@ -174,6 +174,9 @@ impl Brightness {
         let size = vec2(ui.available_width(), BARS + 2.0 * KNOB + 6.0);
         let (area, _) = ui.allocate_exact_size(size, Sense::hover());
         let across = area.left() + KNOB + 1.0..=area.right() - KNOB - 1.0;
+        if across.is_empty() {
+            return;
+        }
         let axis = match &self.drag {
             Some(drag) => drag.axis.clone(),
             // What was typed can be beyond the photo's own temperatures.
@@ -225,7 +228,7 @@ impl Brightness {
             if handle.drag_started_by(PointerButton::Primary)
                 && let Some(at) = handle.interact_pointer_pos()
             {
-                // Or what was typed would come back later.
+                // Leaving a field uses what was typed, and dragging goes on from there.
                 ui.memory_mut(|memory| NAMES.map(|name| memory.surrender_focus(field_id(name))));
                 self.drag = Some(Drag {
                     which: i,
@@ -247,7 +250,8 @@ impl Brightness {
         }
 
         let Some((at, moved)) = dragged else {
-            self.drag = None;
+            // The picture was only a quick one until now.
+            self.is_changed |= self.drag.take().is_some();
             return;
         };
         let Some(drag) = self.drag.as_ref().filter(|_| moved != 0.0) else {
@@ -294,6 +298,10 @@ impl Brightness {
                 is_given_up |= edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
             }
         });
+        if is_entered {
+            // The card says something else from now on.
+            ui.ctx().request_repaint();
+        }
         if is_given_up {
             self.typed = texts(shown, self.unit.unwrap_or(unit));
             self.is_wrong = false;
@@ -310,24 +318,32 @@ impl Brightness {
             self.is_wrong = false;
             return;
         }
-        let value = |i: usize, exactly: f32| match &self.typed[i] {
-            text if *text == before[i] => Some(exactly),
-            text => number(text).map(|t| unit.convert(t, Unit::Celsius)),
+        let typed = |i: usize| number(&self.typed[i]).map(|t| unit.convert(t, Unit::Celsius));
+        let exactly = |i: usize, shown: f32| match self.typed[i] == before[i] {
+            true => Some(shown),
+            false => typed(i),
         };
-        let both = value(0, shown.black).zip(value(1, shown.white));
-        match both.and_then(|(black, white)| Range::new(black, white)) {
+        let range = |black: Option<f32>, white: Option<f32>| Range::new(black?, white?);
+        let exact = range(exactly(0, shown.black), exactly(1, shown.white));
+        // 68.04 is shown as 68.0, and typing 68.1 for the other has to work.
+        match exact.or_else(|| range(typed(0), typed(1))) {
             Some(range) => self.choose(Some(range)),
             None => self.is_wrong = true,
         }
     }
 
     /// Why what was typed makes no sense.
-    fn problem(&self) -> &'static str {
-        match (number(&self.typed[0]), number(&self.typed[1])) {
-            (Some(black), Some(white)) if black < white => "Nothing can be that cold or that hot.",
-            (Some(_), Some(_)) => "White has to be warmer than black.",
-            _ => "Type a number for black and for white.",
+    fn problem(&self, unit: Unit) -> String {
+        let typed = self.typed.iter().map(|text| number(text));
+        let Some(typed) = typed.collect::<Option<Vec<f32>>>() else {
+            return "Type a number for black and for white.".into();
+        };
+        let is_possible = |t: &f32| POSSIBLE.contains(&unit.convert(*t, Unit::Celsius));
+        if !typed.iter().all(is_possible) {
+            return "Nothing can be that cold or that hot.".into();
         }
+        let symbol = unit.symbol();
+        format!("White has to be at least 0.1 {symbol} warmer than black.")
     }
 }
 

@@ -71,9 +71,12 @@ impl Curve {
         let (black, white) = (known[first], known[last]);
         let range = white - black;
         if range <= 0.0 {
-            return Some(Self {
-                knots: vec![(black, 0.0)],
-            });
+            // Nearly everything is the same. What is not has to stand out.
+            let all = || temperatures.iter().copied().filter(|t| t.is_finite());
+            let (coldest, warmest) = (all().reduce(f32::min)?, all().reduce(f32::max)?);
+            let mut knots = vec![(coldest, 0.0), (warmest, 1.0)];
+            knots.truncate(if warmest > coldest { 2 } else { 1 });
+            return Some(Self { knots });
         }
 
         let pairs = temperatures.windows(2).step_by(every);
@@ -226,6 +229,16 @@ mod tests {
         let (darkest, brightest) = (wall.iter().min().unwrap(), wall.iter().max().unwrap());
         assert!(brightest - darkest < 16, "{darkest} to {brightest}");
         assert!(picture[105] > 200);
+    }
+
+    #[test]
+    fn one_spot_on_a_plain_background_stands_out() {
+        for (spot, expected) in [(90.0, (255, 0)), (-10.0, (0, 255))] {
+            let mut temperatures = vec![20.0; 640 * 480];
+            temperatures[1001..1004].fill(spot);
+            let picture = automatic(&temperatures);
+            assert_eq!((picture[1002], picture[5]), expected);
+        }
     }
 
     #[test]
