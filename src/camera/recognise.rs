@@ -71,8 +71,9 @@ impl Recogniser {
             self.likely = None;
             self.times = 0;
         }
-        // What has the same answer for a while may still be found.
-        if self.pictures >= PATIENCE && self.times < ENOUGH {
+        // Something that makes sense may still be confirmed.
+        let patience = if self.likely.is_some() { 2 } else { 1 } * PATIENCE;
+        if self.pictures >= patience {
             return Answer::GivenUp;
         }
         Answer::NotYet
@@ -150,9 +151,8 @@ fn guess(device: &str, sends: Size, data: &[u8], stride: usize) -> Option<Arc<Mo
         if let Some(scale) = usual.filter(is_better).or(known).or(usual) {
             return Some(found(Some(scale)));
         }
-        let is_number = is_one_number(&frame, frame.model.big_endian);
-        if without_scale.is_none() && numbers.are_smooth() && is_number && !has_even_colours(&frame)
-        {
+        let is_number = is_one_number(&frame, frame.model.big_endian) || !may_be_colours(&frame);
+        if without_scale.is_none() && numbers.are_smooth() && is_number {
             without_scale = Some(found(None));
         }
     }
@@ -248,12 +248,11 @@ fn is_one_number(frame: &Frame, big_endian: bool) -> bool {
     changes * 1000 > frame.raw.len() && small * 2 > changes
 }
 
-/// The byte that counts less takes every value in temperatures, but colours are
-/// mostly close to grey.
-fn has_even_colours(frame: &Frame) -> bool {
-    let low = frame.raw.iter().map(|raw| *raw as u8);
-    let close = low.filter(|byte| byte.abs_diff(128) <= 40).count();
-    close * 10 > frame.raw.len() * 6
+/// Colours are mostly close to grey.
+fn may_be_colours(frame: &Frame) -> bool {
+    let colours = second_bytes(frame);
+    let close = colours.iter().filter(|byte| byte.abs_diff(128) <= 40);
+    close.count() * 10 > colours.len() * 6
 }
 
 /// What the numbers of a photo most likely mean, if nothing else is known.
@@ -470,6 +469,30 @@ pub(super) mod tests {
             panic!();
         };
         assert_eq!((found.size, found.scale), (made.size, None));
+        // Most of the second bytes are close to 128 here, like colours.
+        let made = Made {
+            zero: 7040.0 - 22.5 * 20.0,
+            steps: 20.0,
+            big_endian: true,
+            ..made
+        };
+        assert!(matches!(made.recognised(), Answer::Found(_)));
+    }
+
+    #[test]
+    fn a_wall_is_enough_to_recognise_a_sensor() {
+        // It is so even that one byte of the numbers is always the same.
+        let sends = Size::new(160, 120);
+        for (lowest, big_endian) in [(7000, false), (7180, true)] {
+            let number = |i: usize| (lowest + i / sends.columns / 2 + i % 3) as u16;
+            let bytes = |i| match big_endian {
+                true => number(i).to_be_bytes(),
+                false => number(i).to_le_bytes(),
+            };
+            let data: Vec<u8> = (0..sends.pixels()).flat_map(bytes).collect();
+            let found = guess("New", sends, &data, 320).unwrap();
+            assert_eq!((found.big_endian, found.scale), (big_endian, None));
+        }
     }
 
     #[test]
@@ -603,13 +626,22 @@ pub(super) mod tests {
         }
         assert!(matches!(recogniser.look(&hot, 512), Answer::Found(_)));
 
-        // Unless it stops making sense.
-        let mut recogniser = Recogniser::new("New".into(), Size::new(256, 384));
-        recogniser.pictures = PATIENCE;
-        for _ in 0..ENOUGH {
-            recogniser.look(&hot, 512);
-        }
-        assert_eq!(recogniser.look(&[0; 196_608], 512), Answer::GivenUp);
+        // Nor when it is aimed at something else.
+        let late = || {
+            let mut recogniser = Recogniser::new("New".into(), Size::new(256, 384));
+            recogniser.pictures = PATIENCE;
+            assert_eq!(recogniser.look(&hot, 512), Answer::NotYet);
+            recogniser
+        };
+        let mut recogniser = late();
+        let answers = (0..5).map(|i| recogniser.look(&warmer(64.0, 0.0).frame(i), 512));
+        assert_eq!(answers.last(), Some(Answer::Found(Model::first())));
+
+        // Unless it stops making sense, or never stays the same.
+        assert_eq!(late().look(&[0; 196_608], 512), Answer::GivenUp);
+        let mut recogniser = late();
+        recogniser.pictures = PATIENCE * 2 - 1;
+        assert_eq!(recogniser.look(&hot, 512), Answer::GivenUp);
     }
 
     #[test]

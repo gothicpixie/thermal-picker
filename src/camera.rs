@@ -663,14 +663,14 @@ mod tests {
         let black = vec![0; 4800];
         let mut count = 0;
         while feed.is_wanted() {
-            // The last ones look right, but there are too few.
-            let is_right = count >= recognise::PATIENCE - 4;
-            let data = if is_right { &made.frame(0) } else { &black };
-            feed.receive(data, 80);
+            assert!(count < recognise::PATIENCE);
+            feed.receive(&black, 80);
             count += 1;
         }
-        // One more was on its way.
-        feed.receive(&made.frame(0), 80);
+        // Some more were on their way.
+        for i in 0..5 {
+            feed.receive(&made.frame(i), 80);
+        }
         assert_eq!(*lock(&feed.shared.latest), Ok(None));
     }
 
