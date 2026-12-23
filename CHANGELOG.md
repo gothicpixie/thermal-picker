@@ -1,5 +1,27 @@
 # Changes
 
+## 0.8.0
+
+Has a settings page, and can tell you when there is a newer version.
+
+- Check for updates in the settings, which open with the gear at the top. The app shows
+  what changed and opens the download page.
+- Let the app check each time it opens, if you like. This is off until you switch it on,
+  and the app does not go online without it unless you choose to check.
+- Choose °F or °C once for every photo.
+
+Only the latest version number is asked for, from GitHub. Your photos and readings stay on
+your computer.
+
+The HT-203H is still the only real camera the app was plugged into. If yours is another one,
+please [tell us how it
+does](https://github.com/gothicpixie/thermal-picker/issues/new/choose).
+
+Get the file ending in `mac` for a Mac with an Apple or Intel processor, or the
+one ending in `windows` for a PC. The
+[README](https://github.com/gothicpixie/thermal-picker#install-it) says how to install
+it.
+
 ## 0.7.0
 
 Shows small differences in temperature that were hard to see before.
