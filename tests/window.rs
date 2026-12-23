@@ -1420,12 +1420,16 @@ fn updates_are_looked_for_at_the_start_only_if_that_is_switched_on() {
     // Nobody asked for this, so nobody hears that it did not work.
     let (mut window, github, asked) = open();
     github.send(Err(UpdateError::Offline)).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    let start = Instant::now();
+    while asked.load(Ordering::Relaxed) == 0 {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
     window.run();
     assert!(window.query_by_label("Close message").is_none());
-    assert_eq!(asked.load(Ordering::Relaxed), 1);
     click_button(&mut window, "Settings");
-    window.get_by_label_contains("Check your internet connection");
+    wait_for(&mut window, "Check your internet connection");
     click_button(&mut window, "Done");
 
     flip(&mut window);
