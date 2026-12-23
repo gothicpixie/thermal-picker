@@ -30,8 +30,10 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
+  # The apps to hand out are always built from scratch, without a cache. That
+  # happens next to the checks, but there is no draft unless those pass too.
   mac:
-    needs: [version, checks]
+    needs: version
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -61,7 +63,7 @@ jobs:
           path: screen.png
 
   windows:
-    needs: [version, checks]
+    needs: version
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -103,7 +105,7 @@ jobs:
 
   draft:
     if: github.ref_type == 'tag'
-    needs: [version, mac, windows]
+    needs: [version, checks, mac, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
