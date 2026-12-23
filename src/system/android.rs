@@ -14,12 +14,19 @@ use jni::{Env, EnvUnowned, JavaVM, jni_mangle, jni_sig, jni_str};
 use super::{Chosen, Deliver};
 
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
-/// Gets the photo that is being chosen.
-static DELIVER: Mutex<Option<Deliver>> = Mutex::new(None);
+static CHOOSING: Mutex<Choosing> = Mutex::new(Choosing::No);
 /// Called when the keyboard comes or goes, or the phone is turned.
 static CHANGED: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 /// How many pixels are covered at the left, top, right and bottom.
 static COVERED: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
+
+/// Android may end the app while the file picker is shown. It then starts it
+/// again with the photo, which can be there before the app is ready for it.
+enum Choosing {
+    No,
+    Waiting(Deliver),
+    Early(Result<Chosen, String>),
+}
 
 /// Android starts the app here, in a thread of its own.
 #[unsafe(no_mangle)]
@@ -66,11 +73,21 @@ fn with_activity(call: impl FnOnce(&mut Env, &JObject) -> Result<(), Error>) {
 /// Shows the system's file picker. The app gets the chosen photo only, so it
 /// needs no permission.
 pub fn choose_photo(deliver: Deliver) {
-    *lock(&DELIVER) = Some(deliver);
+    *lock(&CHOOSING) = Choosing::Waiting(deliver);
     with_activity(|env, activity| {
         env.call_method(activity, jni_str!("choose"), jni_sig!("()V"), &[])?;
         Ok(())
     });
+}
+
+/// Call once at the start. It gets the photo that was being chosen when Android
+/// ended the app, if there is one.
+pub fn finish_choosing(deliver: Deliver) {
+    let mut choosing = lock(&CHOOSING);
+    match std::mem::replace(&mut *choosing, Choosing::No) {
+        Choosing::Early(chosen) => deliver(chosen),
+        _ => *choosing = Choosing::Waiting(deliver),
+    }
 }
 
 #[jni_mangle("com.github.gothicpixie.thermalpicker.MainActivity")]
@@ -81,7 +98,6 @@ pub fn chosen<'a>(
     file: JByteArray<'a>,
     problem: JString<'a>,
 ) {
-    let deliver = lock(&DELIVER).take();
     let done = env.with_env(|env| {
         let chosen = if problem.is_null() {
             Ok(Chosen {
@@ -91,8 +107,10 @@ pub fn chosen<'a>(
         } else {
             Err(problem.to_string())
         };
-        if let Some(deliver) = deliver {
-            deliver(chosen);
+        let mut choosing = lock(&CHOOSING);
+        match std::mem::replace(&mut *choosing, Choosing::No) {
+            Choosing::Waiting(deliver) => deliver(chosen),
+            _ => *choosing = Choosing::Early(chosen),
         }
         Ok::<_, Error>(())
     });

@@ -72,9 +72,20 @@ pub struct App {
     unit: Unit,
     command_last_held: f64,
     /// The photo that was chosen on a phone.
-    inbox: Arc<Mutex<Option<Result<Chosen, String>>>>,
+    inbox: Inbox,
     icon: Option<TextureHandle>,
     was_full_screen: Option<bool>,
+}
+
+type Inbox = Arc<Mutex<Option<Result<Chosen, String>>>>;
+
+#[cfg(phone)]
+fn deliver_to(inbox: &Inbox, ctx: &egui::Context) -> system::Deliver {
+    let (inbox, ctx) = (inbox.clone(), ctx.clone());
+    Box::new(move |chosen| {
+        *inbox.lock().unwrap_or_else(PoisonError::into_inner) = Some(chosen);
+        ctx.request_repaint();
+    })
 }
 
 /// A file that was just saved.
@@ -93,6 +104,9 @@ impl App {
             let ctx = ctx.clone();
             system::watch_keyboard(move || ctx.request_repaint());
         }
+        let inbox = Arc::default();
+        #[cfg(target_os = "android")]
+        system::finish_choosing(deliver_to(&inbox, ctx));
         Self {
             camera: outside.camera,
             cameras: Arc::new(Remembered::load(outside.work.join("Cameras"))),
@@ -106,7 +120,7 @@ impl App {
             saved: None,
             unit: Unit::Fahrenheit,
             command_last_held: f64::NEG_INFINITY,
-            inbox: Arc::default(),
+            inbox,
             icon: None,
             was_full_screen: None,
         }
@@ -209,13 +223,7 @@ impl App {
             self.open_file(ctx, &path);
         }
         #[cfg(phone)]
-        {
-            let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-            system::choose_photo(Box::new(move |chosen| {
-                *inbox.lock().unwrap_or_else(PoisonError::into_inner) = Some(chosen);
-                ctx.request_repaint();
-            }));
-        }
+        system::choose_photo(deliver_to(&self.inbox, ctx));
     }
 
     /// Opens the photo that was chosen on a phone, once it is there.

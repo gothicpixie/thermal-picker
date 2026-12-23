@@ -8,6 +8,7 @@ import android.database.Cursor;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Process;
 import android.provider.OpenableColumns;
 import android.view.WindowInsets;
 import java.io.ByteArrayOutputStream;
@@ -44,6 +45,17 @@ public class MainActivity extends NativeActivity {
             covered(now.left, now.top, now.right, now.bottom);
             return all;
         });
+    }
+
+    /**
+     * Android wants to wait here until the Rust side has ended, but winit never ends it, and it
+     * could not start a second time in this process. Everything is saved by now. If the app is
+     * needed again, Android starts a new process.
+     */
+    @Override
+    protected void onDestroy() {
+        Process.killProcess(Process.myPid());
+        super.onDestroy();
     }
 
     /** Shows the system's file picker. The app can only read what is chosen there. */
