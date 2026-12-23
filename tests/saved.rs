@@ -33,6 +33,14 @@ fn they_have_their_real_temperatures() {
     let emissivity = FILES.map(|name| SavedPhoto::read(&file(name)).unwrap().emissivity);
     assert_eq!(emissivity[0], Some(0.95));
     assert_eq!(emissivity[1], Some(0.97));
+    // Nothing gives off none of its heat, or more than all of it.
+    let mut photo = file("hti.jpg");
+    let at = photo.len() - 24;
+    assert_eq!(photo[at], 97);
+    for percent in [0, 200] {
+        photo[at] = percent;
+        assert_eq!(SavedPhoto::read(&photo).unwrap().emissivity, None);
+    }
 }
 
 #[test]
@@ -49,6 +57,40 @@ fn other_files_are_left_to_the_rest_of_the_app() {
         let mut file = std::io::Cursor::new(Vec::new());
         grey.write_to(&mut file, format).unwrap();
         assert!(SavedPhoto::read(file.get_ref()).is_none(), "{format:?}");
+    }
+}
+
+/// A photo from an InfiRay camera with the same number everywhere, in 1/16 K.
+fn infiray([columns, rows]: [u16; 2], number: u16) -> Vec<u8> {
+    let old = file("infiray.irg");
+    let pixels = usize::from(columns) * usize::from(rows);
+    let mut new = old[..128].to_vec();
+    for (at, count) in [(4, pixels), (13, pixels * 2)] {
+        new[at..at + 4].copy_from_slice(&(count as u32).to_le_bytes());
+        new[at + 4..at + 6].copy_from_slice(&rows.to_le_bytes());
+        new[at + 6..at + 8].copy_from_slice(&columns.to_le_bytes());
+    }
+    new.extend(vec![128; pixels]);
+    new.extend(number.to_le_bytes().repeat(pixels));
+    new.extend(&old[128 + 96 * 72 * 3..]);
+    new
+}
+
+#[test]
+fn photos_that_make_no_sense_are_not_read() {
+    let read = SavedPhoto::read(&infiray([64, 48], 4700)).unwrap();
+    assert!((read.celsius[0].unwrap() - 20.6).abs() < 0.01);
+    assert!(SavedPhoto::read(&infiray([48, 8], 4700)).is_none());
+    // Too tall to show.
+    assert!(SavedPhoto::read(&infiray([64, 600], 4700)).is_none());
+    // -273 °C and 3823 °C. A few such pixels are fine.
+    for number in [0, u16::MAX] {
+        assert!(SavedPhoto::read(&infiray([64, 48], number)).is_none());
+        let mut photo = infiray([64, 48], 4700);
+        let first = 128 + 64 * 48;
+        photo[first..first + 2].copy_from_slice(&number.to_le_bytes());
+        let celsius = SavedPhoto::read(&photo).unwrap().celsius;
+        assert!(celsius[0].is_none() && celsius[1].is_some());
     }
 }
 

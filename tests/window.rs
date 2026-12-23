@@ -982,7 +982,18 @@ fn a_photo_from_a_handheld_camera_needs_no_help() {
     drop_file(&mut window, &photo);
     window.get_by_label("178.8 °F");
 
+    // The camera could not measure the last ten rows.
+    let mut file = std::fs::read(photo.with_file_name("infiray.irg")).unwrap();
+    let start = 128 + 96 * 72;
+    file[start + 96 * 62 * 2..start + 96 * 72 * 2].fill(0);
     let other = folder.join("photo.irg");
+    std::fs::write(&other, file).unwrap();
+    drop_file(&mut window, &other);
+    click_share(&mut window, 0.5, 67.5 / 72.0, Modifiers::NONE);
+    window.run();
+    window.get_by_label("no reading");
+    window.get_by_label_contains("The camera could not measure this pixel.");
+
     std::fs::write(&other, b"\xca\xac and nothing else").unwrap();
     drop_file(&mut window, &other);
     window.get_by_label_contains("photo.irg is not a photo this app can read, or it is damaged.");
