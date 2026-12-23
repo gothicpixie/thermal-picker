@@ -11,11 +11,6 @@ into your Mac or Windows 11 PC and take one. It also opens
 [Other cameras](#other-cameras) · [Phones](#phones-and-tablets) ·
 [Contribute](CONTRIBUTING.md)
 
-> [!NOTE]
-> The download, version 0.5.0, works with the HT-203H and photos from its phone app.
-> Photos from handheld cameras and other apps, other USB cameras, and the Android app
-> are newer than that. To use them now, [build the app](CONTRIBUTING.md#build-the-apps).
-
 ![Two spots joined by a dotted line with the temperature difference, and two boxes with their highest, lowest and average temperature](docs/images/desktop.png)
 
 - **Spots.** Click a pixel to read it. Pick two and see the difference and gradient
@@ -89,8 +84,6 @@ temperatures you know](#photos-from-other-apps).
 
 ### Photos from handheld cameras
 
-*Not in version 0.5.0.*
-
 Many handheld cameras save the temperature of every pixel along with the picture. The
 app reads it from these files:
 
@@ -129,8 +122,6 @@ centre temperature and warns you when they disagree.
 use the app for medical or safety decisions.
 
 ## Other cameras
-
-*Not in version 0.5.0.*
 
 The HTi HT-203H is the only real camera this was tried with. For others, the app works
 out by itself how they send their temperatures. That was tested with made-up cameras,

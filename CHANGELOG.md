@@ -1,6 +1,8 @@
 # Changes
 
-## Next version
+## 0.6.0
+
+Works with more cameras, and opens photos from handheld ones.
 
 - Use other thermal cameras that the computer sees as a webcam. The app works out what
   they send. One temperature you know confirms it, or two if the camera's numbers are
@@ -12,8 +14,17 @@
 - The app can be built for Android, to read photos. There is no download yet.
 - A thermal camera is found even if another webcam is broken or in use on Windows.
 
+The HT-203H is still the only real camera this was tried with. Other cameras and
+photos from handheld cameras were tested with made-up ones, so please [tell us how yours
+does](https://github.com/gothicpixie/thermal-picker/issues/new/choose).
+
 Photos taken with an HT-203H still open in version 0.5.0. Those from other cameras
 need this version.
+
+Get the file ending in `mac` for a Mac with an Apple or Intel processor, or the
+one ending in `windows` for a PC. The
+[README](https://github.com/gothicpixie/thermal-picker#install-it) says how to install
+it.
 
 ## 0.5.0
 
