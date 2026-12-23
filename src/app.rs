@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, TextureHandle};
-use image::DynamicImage;
+use image::{DynamicImage, ImageError};
 
 use crate::aim::Aim;
 use crate::camera::{Driver, Frame};
@@ -17,6 +17,7 @@ use crate::grey_photo::GreyPhoto;
 use crate::model::Remembered;
 use crate::open_photo::OpenPhoto;
 use crate::photo::{Photo, PhotoError};
+use crate::saved_photo::SavedPhoto;
 use crate::system::{self, Chosen};
 use crate::temperatures::Unit;
 use crate::theme;
@@ -125,12 +126,23 @@ impl App {
     }
 
     fn open_bytes(&mut self, ctx: &egui::Context, name: String, file: &[u8], path: Option<&Path>) {
+        if let Some(saved) = SavedPhoto::read(file) {
+            let mut photo = OpenPhoto::from_handheld(ctx, name, saved, file);
+            photo.path = path.map(Path::to_owned);
+            self.open(ctx, photo);
+            return;
+        }
         let reader = image::ImageReader::new(Cursor::new(file)).with_guessed_format();
-        let picture = reader.map_err(image::ImageError::from);
+        let picture = reader.map_err(ImageError::from);
         match picture.and_then(|reader| reader.decode()) {
             Ok(picture) => {
                 let measured = camera_photo::measured(file);
                 self.open_picture(ctx, name, &picture, measured, path);
+            }
+            Err(ImageError::Unsupported(_)) => {
+                self.problem = Some(format!(
+                    "{name} is not a photo this app can read, or it is damaged."
+                ));
             }
             Err(error) => self.problem = Some(format!("{name} could not be opened: {error}")),
         }

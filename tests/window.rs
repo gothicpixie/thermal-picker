@@ -960,3 +960,30 @@ fn a_grey_photo_from_another_app_is_read_with_two_temperatures() {
     click_button(&mut window, "Remove known 80.0 °C");
     window.get_by_label_contains("One known temperature is not enough");
 }
+
+#[test]
+fn a_photo_from_a_handheld_camera_needs_no_help() {
+    let folder = folder();
+    let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
+    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saved/flir.jpg");
+    drop_file(&mut window, &photo);
+    // Close to the hottest place, at 81.56 °C.
+    click_share(&mut window, 25.5 / 96.0, 31.5 / 72.0, Modifiers::NONE);
+    window.run();
+    window.get_by_label("178.8 °F");
+    window.get_by_label_contains(
+        "The FLIR E5 measured the temperature of every pixel, set to an emissivity of 0.95.",
+    );
+    assert!(window.query_by_label("Known temperatures").is_none());
+
+    // The spot is still there the next time.
+    drop(window);
+    let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
+    drop_file(&mut window, &photo);
+    window.get_by_label("178.8 °F");
+
+    let other = folder.join("photo.irg");
+    std::fs::write(&other, b"\xca\xac and nothing else").unwrap();
+    drop_file(&mut window, &other);
+    window.get_by_label_contains("photo.irg is not a photo this app can read, or it is damaged.");
+}

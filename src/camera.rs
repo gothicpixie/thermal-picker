@@ -60,7 +60,10 @@ impl Frame {
         let raw: Vec<u16> = part(model.temperature_row).map(|&b| number(b)).collect();
         let brightness = match model.picture_row {
             Some(first) => part(first).map(|&[brightness, _]| brightness).collect(),
-            None => as_picture(&raw),
+            None => {
+                let numbers: Vec<f32> = raw.iter().map(|&raw| f32::from(raw)).collect();
+                white_hot(&numbers)
+            }
         };
         Some(Self {
             model: model.clone(),
@@ -110,15 +113,23 @@ fn steps(raw: &[u16], columns: usize) -> Vec<u16> {
 }
 
 /// A white hot picture from the temperatures alone. The most extreme pixels do
-/// not count, or one hot spot would leave everything else black.
-fn as_picture(raw: &[u16]) -> Vec<u8> {
-    let mut sorted = raw.to_vec();
-    sorted.sort_unstable();
-    let at = |share: usize| f32::from(sorted[(sorted.len() - 1) * share / 200]);
+/// not count, or one hot spot would leave everything else black. Pixels without
+/// a temperature are NaN, and black.
+pub(crate) fn white_hot(temperatures: &[f32]) -> Vec<u8> {
+    let known = temperatures.iter().copied().filter(|t| t.is_finite());
+    let mut known: Vec<f32> = known.collect();
+    let Some(last) = known.len().checked_sub(1) else {
+        return vec![0; temperatures.len()];
+    };
+    let mut at = |share: usize| {
+        *known
+            .select_nth_unstable_by(last * share / 200, f32::total_cmp)
+            .1
+    };
     let (black, white) = (at(1), at(199));
-    let range = (white - black).max(1.0);
-    let brightness = |&raw: &u16| ((f32::from(raw) - black) / range * 255.0) as u8;
-    raw.iter().map(brightness).collect()
+    let range = (white - black).max(f32::MIN_POSITIVE);
+    let brightness = |&t: &f32| ((t - black) / range * 255.0) as u8;
+    temperatures.iter().map(brightness).collect()
 }
 
 /// Follows the camera until its temperatures can be trusted.

@@ -1,7 +1,7 @@
 # How it works, and how accurate it is
 
-Thermal Picker reads three kinds of photos. Those it takes itself hold the
-temperature the camera measured for every pixel. Those saved by HTi's phone app
+Thermal Picker reads four kinds of photos. Those it takes itself and those from many
+handheld cameras hold the temperature of every pixel. Those saved by HTi's phone app
 seem to hold no temperatures except the ones printed on them, so the app works
 the rest out from the brightness. For grey photos from other apps, someone has to
 type two temperatures first.
@@ -64,6 +64,26 @@ extra block of the PNG file.
 These photos hold what the camera itself reports. After calibrating, its readings
 of a still scene stayed within about 0.5 °F for half a minute. They have not been
 compared with the phone app or with another thermometer.
+
+## Photos from handheld cameras
+
+[`src/saved_photo.rs`](../src/saved_photo.rs) reads these with
+[libblackbody](https://github.com/anieuwland/blackbody/tree/main/libblackbody). HTi and
+InfiRay cameras store degrees. FLIR and Fluke cameras store numbers from the sensor,
+which turn into degrees with the emissivity, the distance and other values in the file.
+
+For FLIR photos, the library assumes a window halfway between the camera and what it
+looks at, so the air counts twice, each time for half of the distance. Counted once, an
+object at 80 °C would read 0.2 °C colder from 2 m away, and 0.4 °C colder from 10 m.
+
+The app draws its own white hot picture from the temperatures. The one from the camera
+may have colours, text or an ordinary photo in it, and need not show the same area.
+PNG and TIFF files are left out: the library takes any grey in them for temperatures.
+
+The tests use files made by
+[`tools/make_saved_photos.py`](../tools/make_saved_photos.py), which does not use the
+library. All temperatures were within 0.06 °C. No real photo has been tried, and
+nothing at all from Fluke.
 
 ## Cameras the app does not know
 

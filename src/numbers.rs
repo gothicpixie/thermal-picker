@@ -11,6 +11,7 @@ use crate::grey_photo::GreyPhoto;
 use crate::known::{APART, Known, Verdict, settle};
 use crate::model::{Model, Remembered, Scale};
 use crate::photo::PhotoError;
+use crate::saved_photo::SavedPhoto;
 use crate::temperatures::{Limit, Reading, Size, Temperatures, Unit};
 
 pub const MEASURED: &str = "The camera measured the temperature of every pixel.";
@@ -19,6 +20,12 @@ pub const MEASURED: &str = "The camera measured the temperature of every pixel."
 /// show anything hotter or colder.
 const WHITE: f32 = 250.0;
 const BLACK: f32 = 4.0;
+
+/// Of numbers that are degrees already.
+const CELSIUS: Scale = Scale {
+    steps_per_degree: 1.0,
+    celsius_at_zero: 0.0,
+};
 
 pub struct Numbers {
     source: Source,
@@ -37,6 +44,11 @@ pub struct Numbers {
 
 enum Source {
     Camera(Seen),
+    /// It saved the temperatures in °C.
+    Handheld {
+        camera: Option<String>,
+        emissivity: Option<f32>,
+    },
     /// Some other app, and why this is not taken for a photo from HTi's.
     Elsewhere(PhotoError),
 }
@@ -69,6 +81,14 @@ impl Numbers {
         Self::new(Source::Camera(camera), model.size, values)
     }
 
+    pub fn from_handheld(photo: SavedPhoto) -> Self {
+        let source = Source::Handheld {
+            camera: photo.camera,
+            emissivity: photo.emissivity,
+        };
+        Self::new(source, photo.size, photo.celsius)
+    }
+
     pub fn from_photo(photo: &GreyPhoto) -> Self {
         let source = Source::Elsewhere(photo.why);
         Self::new(source, photo.size, photo.brightness.clone())
@@ -90,15 +110,23 @@ impl Numbers {
         numbers
     }
 
-    /// Whether the app knows this camera for sure.
+    /// Whether there is no doubt that these are the camera's temperatures.
     pub fn are_certain(&self) -> bool {
-        self.camera().is_some_and(|camera| camera.now.is_built_in())
+        match &self.source {
+            Source::Camera(camera) => camera.now.is_built_in(),
+            Source::Handheld { .. } => true,
+            Source::Elsewhere(_) => false,
+        }
+    }
+
+    pub fn are_from_handheld(&self) -> bool {
+        matches!(self.source, Source::Handheld { .. })
     }
 
     fn camera(&self) -> Option<&Seen> {
         match &self.source {
             Source::Camera(camera) => Some(camera),
-            Source::Elsewhere(_) => None,
+            _ => None,
         }
     }
 
@@ -128,7 +156,7 @@ impl Numbers {
     }
 
     fn is_clipped(&self, value: f32) -> bool {
-        self.camera().is_none() && !(BLACK..WHITE).contains(&value)
+        matches!(self.source, Source::Elsewhere(_)) && !(BLACK..WHITE).contains(&value)
     }
 
     /// The number around this pixel, which is steadier than that of the pixel
@@ -219,6 +247,10 @@ impl Numbers {
     /// Call after anything about the known places or the camera has changed.
     fn settle(&mut self) {
         self.is_changed = true;
+        if self.are_from_handheld() {
+            (self.scale, self.verdict) = (Some(CELSIUS), Verdict::NotNeeded);
+            return;
+        }
         let place = |known: &Known| {
             let celsius = known.unit.convert(known.temperature, Unit::Celsius);
             Some((self.number_at(known.column, known.row)?, celsius))
@@ -279,7 +311,7 @@ impl Numbers {
             None => "This photo".into(),
         };
         match self.verdict {
-            Verdict::NotNeeded if self.are_certain() => MEASURED.into(),
+            Verdict::NotNeeded if self.are_certain() => self.origin(),
             Verdict::NotNeeded => {
                 format!("{name} measured every pixel, and its temperatures were checked before.")
             }
@@ -322,6 +354,19 @@ impl Numbers {
         }
     }
 
+    /// Where temperatures come from that need no check.
+    fn origin(&self) -> String {
+        let Source::Handheld { camera, emissivity } = &self.source else {
+            return MEASURED.into();
+        };
+        let camera = camera.as_deref().unwrap_or("camera");
+        let set = emissivity.map(|e| format!(", set to an emissivity of {e:.2}"));
+        format!(
+            "The {camera} measured the temperature of every pixel{}.",
+            set.unwrap_or_default()
+        )
+    }
+
     /// What can be done to trust the temperatures more.
     pub fn advice(&self, unit: Unit) -> Option<String> {
         let apart = format!("{:.0} {}", difference(APART, unit).ceil(), unit.symbol());
@@ -339,7 +384,7 @@ impl Numbers {
                      Then add one at least {apart} warmer or colder."
                 );
                 advice += match self.source {
-                    Source::Camera(_) => "",
+                    Source::Camera(_) | Source::Handheld { .. } => "",
                     Source::Elsewhere(PhotoError::WrongShape { .. }) => {
                         " If it is from HTi's app, open the original instead: this one is cropped \
                          or a screenshot."

@@ -1,6 +1,11 @@
 //! A temperature for every sensor pixel, and what can be asked about them.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
+
+/// In °C. Nothing that these cameras can see is colder or hotter.
+pub const POSSIBLE: Range<f32> = -100.0..3000.0;
 
 /// How many pixels a picture has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

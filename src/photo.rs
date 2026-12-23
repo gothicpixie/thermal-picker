@@ -39,8 +39,8 @@ impl fmt::Display for PhotoError {
             ),
             Self::ColourPalette => write!(
                 f,
-                "This photo uses a colour palette. Only white hot and black hot photos can be read \
-                 so far."
+                "This picture uses a colour palette and has no temperatures saved with it, so it \
+                 cannot be read. White hot and black hot pictures can."
             ),
             Self::NoMarks => write!(
                 f,

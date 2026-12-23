@@ -5,6 +5,8 @@
 - Use other thermal cameras that the computer sees as a webcam. The app works out what
   they send. One temperature you know confirms it, or two if the camera's numbers are
   not in degrees. It then remembers the camera.
+- Open photos from handheld cameras made by FLIR, Fluke, HTi and InfiRay, with the
+  temperature the camera measured for every pixel.
 - Open white hot and black hot photos of any shape from other apps, and read them with
   two temperatures you know.
 - A thermal camera is found even if another webcam is broken or in use on Windows.

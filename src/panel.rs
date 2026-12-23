@@ -11,7 +11,7 @@ use egui_phosphor::regular as icons;
 use crate::known::Known;
 use crate::numbers::Numbers;
 use crate::open_photo::{OpenPhoto, Source, adds_to_selection, at_least, number, show};
-use crate::temperatures::{Reading, Selection, Summary, Unit};
+use crate::temperatures::{POSSIBLE, Reading, Selection, Summary, Unit};
 use crate::theme;
 use crate::widgets::{self, Look, Tone};
 use crate::work::Spot;
@@ -68,8 +68,12 @@ impl OpenPhoto {
             let reading = self.reading(spot.column, spot.row, unit);
             let large = RichText::new(&reading).font(theme::bold(42.0));
             ui.add(Label::new(large.color(theme::TEXT)).extend());
-            if reading == "covered" {
-                let text = "A mark or number is drawn over this pixel. Try one next to it.";
+            if reading == self.no_reading() {
+                let text = if self.is_from_handheld() {
+                    "The camera could not measure this pixel. Try one next to it."
+                } else {
+                    "A mark or number is drawn over this pixel. Try one next to it."
+                };
                 ui.label(RichText::new(text).small());
             }
             if many {
@@ -184,7 +188,11 @@ impl OpenPhoto {
             }
             if covered {
                 ui.add_space(2.0);
-                let text = "Pixels hidden by a mark or number are left out.";
+                let text = if self.is_from_handheld() {
+                    "Pixels that the camera could not measure are left out."
+                } else {
+                    "Pixels hidden by a mark or number are left out."
+                };
                 ui.label(RichText::new(text).small().color(theme::FAINT));
             }
         });
@@ -360,8 +368,7 @@ fn known_field(ui: &mut Ui, numbers: &mut Numbers, spot: Spot, unit: Unit, by_fi
         if by_finger && edit.gained_focus() {
             select_all(ui, &edit, &numbers.typed);
         }
-        // Nothing these cameras can see is colder or hotter.
-        let is_possible = |t: &f32| (-100.0..3000.0).contains(&unit.convert(*t, Unit::Celsius));
+        let is_possible = |t: &f32| POSSIBLE.contains(&unit.convert(*t, Unit::Celsius));
         let typed = number(&numbers.typed).filter(is_possible);
         let button = widgets::button(ui, icons::CHECK, "Use", Look::Normal, typed.is_some());
         let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

@@ -8,7 +8,7 @@ use image::RgbaImage;
 pub fn choose_photo() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Open a thermal photo")
-        .add_filter("Photos", &["jpg", "jpeg", "png"])
+        .add_filter("Photos", &["jpg", "jpeg", "png", "is2", "irg"])
         .pick_file()
 }
 

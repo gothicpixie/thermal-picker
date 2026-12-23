@@ -37,10 +37,12 @@ pub fn picture_size(size: Size) -> (u32, u32) {
 }
 
 pub fn picture(frame: &Frame) -> DynamicImage {
-    let size = frame.model.size;
-    let small = frame.brightness.clone();
-    let small = GrayImage::from_raw(size.columns as u32, size.rows as u32, small);
-    let small = small.expect("a frame has one brightness per pixel");
+    enlarged(frame.brightness.clone(), frame.model.size)
+}
+
+pub fn enlarged(brightness: Vec<u8>, size: Size) -> DynamicImage {
+    let small = GrayImage::from_raw(size.columns as u32, size.rows as u32, brightness);
+    let small = small.expect("there is one brightness per pixel");
     let (width, height) = picture_size(size);
     DynamicImage::from(small).resize_exact(width, height, FilterType::CatmullRom)
 }

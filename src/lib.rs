@@ -14,6 +14,7 @@ mod open_photo;
 mod panel;
 pub mod photo;
 mod run;
+pub mod saved_photo;
 mod system;
 pub mod temperatures;
 mod theme;

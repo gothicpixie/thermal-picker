@@ -2,7 +2,8 @@
 
 Thermal Picker shows the temperature of any pixel in a thermal photo. It was made for
 the **HTi HT-203H**: open photos saved by the camera's phone app, or plug the camera
-into your Mac or Windows 11 PC and take one. It can also
+into your Mac or Windows 11 PC and take one. It also opens
+[photos from handheld cameras](#photos-from-handheld-cameras) and can
 [get to know other cameras](#other-cameras).
 
 **[Download](https://github.com/gothicpixie/thermal-picker/releases/latest)** ·
@@ -80,10 +81,33 @@ on Windows.
 Without the marks, or from another app, a white hot or black hot photo needs [two
 temperatures you know](#photos-from-other-apps).
 
+### Photos from handheld cameras
+
+Many handheld cameras save the temperature of every pixel along with the picture. The
+app reads it from these files:
+
+| Camera | File |
+| --- | --- |
+| FLIR | JPG |
+| Fluke | IS2 |
+| HTi | JPG |
+| InfiRay | IRG |
+
+Open the original file. Editing it, or sending it through a messaging app, usually
+removes the temperatures. The app shows its own white hot picture of them, whatever
+colours the camera used.
+
+This was only tried with files made for testing, and not at all for Fluke. If yours
+does not open or looks wrong, please [tell
+us](https://github.com/gothicpixie/thermal-picker/issues/new/choose).
+
 ## Can I trust the numbers?
 
 **Photos taken with the app** hold what the camera reports. They have not been
 compared with another thermometer.
+
+**Photos from handheld cameras** hold what that camera measured, with the emissivity
+and distance that were set on it.
 
 **Photos from the phone** only have a few temperatures printed on them. The app
 estimates the rest from the brightness. In 59 test photos made from a recording of
@@ -140,8 +164,12 @@ Android is planned.
 
 [MIT](LICENSE). The downloads include the licences of the packages they contain.
 
+Photos from handheld cameras are read with
+[libblackbody](https://github.com/anieuwland/blackbody/tree/main/libblackbody) by
+Arthur Nieuwland (EUPL 1.2).
+
 The banner, and the kitchen scene in the demo photo and screenshots, were made with
 AI. The temperatures in them are invented.
 
-Thermal Picker is not made or endorsed by HTi. HTi and HT-203H are names of their
-owner.
+Thermal Picker is not made or endorsed by HTi. The names of
+cameras and their makers belong to their owners.

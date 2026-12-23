@@ -17,6 +17,7 @@ use crate::known::Known;
 use crate::model::{Model, Remembered};
 use crate::numbers::Numbers;
 use crate::photo::{HEIGHT, Photo, SIZE, WIDTH};
+use crate::saved_photo::SavedPhoto;
 use crate::temperatures::{Gradient, Limit, Pixel, Reading, Selection, Size, Temperatures, Unit};
 use crate::theme;
 use crate::thermal::{End, ThermalPhoto, Trust};
@@ -129,6 +130,18 @@ impl OpenPhoto {
         let id = work::name_for(&content);
         let numbers = Numbers::from_camera(measured, cameras);
         Self::with_numbers(ctx, name, id, picture, size, numbers)
+    }
+
+    /// A photo that a handheld camera saved. `file` is all of it.
+    pub fn from_handheld(
+        ctx: &egui::Context,
+        name: String,
+        photo: SavedPhoto,
+        file: &[u8],
+    ) -> Self {
+        let (picture, size) = (photo.picture(), photo.size);
+        let numbers = Numbers::from_handheld(photo);
+        Self::with_numbers(ctx, name, work::name_for(file), &picture, size, numbers)
     }
 
     /// A white hot or black hot photo from anywhere else.
@@ -368,7 +381,20 @@ impl OpenPhoto {
             return "?".into();
         };
         let reading = temperatures.at(column, row, unit);
-        reading.map_or("covered".into(), |reading| show(reading, unit))
+        reading.map_or(self.no_reading().into(), |reading| show(reading, unit))
+    }
+
+    /// Shown for a pixel without a temperature.
+    pub fn no_reading(&self) -> &'static str {
+        if self.is_from_handheld() {
+            "no reading"
+        } else {
+            "covered"
+        }
+    }
+
+    pub fn is_from_handheld(&self) -> bool {
+        matches!(&self.source, Source::Numbers(numbers) if numbers.are_from_handheld())
     }
 
     fn start_drag(&self, view: View, at: Pos2) -> Drag {

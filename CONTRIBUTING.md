@@ -37,6 +37,7 @@ for every pull request. With the camera plugged in, this tests that too:
 | `src/app.rs`, `src/app/layout.rs` | What is open, what the app can do with it, and the window |
 | `src/open_photo.rs`, `src/panel.rs`, `src/view.rs` | Spots and boxes, the readings beside the photo, and drawing on it |
 | `src/photo.rs`, `src/marks.rs`, `src/label.rs`, `src/thermal.rs` | Reading photos from the phone app |
+| `src/saved_photo.rs` | Reading photos from handheld cameras |
 | `src/camera.rs`, `src/camera/`, `src/camera_photo.rs` | The camera, and photos taken with it |
 | `src/model.rs`, `assets/cameras/` | What the app knows about each camera |
 | `src/numbers.rs`, `src/known.rs`, `src/grey_photo.rs` | New cameras and photos from other apps, and the temperatures someone typed for them |
@@ -45,7 +46,8 @@ for every pull request. With the camera plugged in, this tests that too:
 
 [How it works](docs/how-it-works.md) explains where the temperatures come from. If
 you change that, add a test whose true temperatures are known.
-`tools/make_assets.py` draws such photos. Keep real photos out of the repository:
+`tools/make_assets.py` draws such photos, and `tools/make_saved_photos.py` makes those
+in `tests/saved`. Keep real photos out of the repository:
 `samples/` is ignored for that.
 
 ## Build the apps
