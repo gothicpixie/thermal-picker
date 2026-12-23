@@ -46,9 +46,14 @@ public class ExportedFiles extends ContentProvider {
     public Cursor query(Uri uri, String[] columns, String where, String[] with, String order) {
         try {
             File file = file(uri);
-            String[] both = {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
-            MatrixCursor found = new MatrixCursor(both, 1);
-            found.addRow(new Object[] {file.getName(), file.length()});
+            if (columns == null) {
+                columns = new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
+            }
+            MatrixCursor found = new MatrixCursor(columns, 1);
+            // Anything else that is asked for stays empty.
+            found.newRow()
+                    .add(OpenableColumns.DISPLAY_NAME, file.getName())
+                    .add(OpenableColumns.SIZE, file.length());
             return found;
         } catch (FileNotFoundException error) {
             return null;
@@ -57,7 +62,7 @@ public class ExportedFiles extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return uri.getLastPathSegment().endsWith(".csv") ? "text/csv" : "image/png";
+        return uri.toString().endsWith(".csv") ? "text/csv" : "image/png";
     }
 
     @Override

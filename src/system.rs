@@ -28,7 +28,7 @@ pub struct Chosen {
 /// Gets the photo, or why there is none. It may be called from any thread, long
 /// after the photo was asked for, or never if nobody chose one.
 #[cfg(phone)]
-pub type Deliver = Box<dyn FnOnce(Result<Chosen, String>) + Send>;
+pub type Deliver = Box<dyn Fn(Result<Chosen, String>) + Send>;
 
 /// Makes a folder in `all` for files to share, and removes those older than a day.
 /// Every export has its own: the app that gets the files may read them only later,

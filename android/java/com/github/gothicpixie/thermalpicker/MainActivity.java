@@ -14,6 +14,7 @@ import android.provider.OpenableColumns;
 import android.view.WindowInsets;
 import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 
@@ -26,6 +27,9 @@ public class MainActivity extends NativeActivity {
     private static final int CHOOSE = 1;
     /** No thermal photo is nearly as large, and phones have little memory. */
     private static final int LARGEST = 64 << 20;
+
+    /** The photo that was chosen last. */
+    private volatile Uri latest;
 
     // These are in src/system/android.rs.
 
@@ -109,6 +113,7 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == CHOOSE && result == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
+            latest = uri;
             // It may have to be downloaded first.
             new Thread(() -> read(uri)).start();
         }
@@ -116,22 +121,36 @@ public class MainActivity extends NativeActivity {
 
     private void read(Uri uri) {
         String name = "Photo";
+        byte[] file = null;
+        String problem = null;
         try {
             name = nameOf(uri);
-            try (InputStream input = getContentResolver().openInputStream(uri)) {
-                ByteArrayOutputStream file = new ByteArrayOutputStream();
-                byte[] part = new byte[1 << 16];
-                for (int count = input.read(part); count >= 0; count = input.read(part)) {
-                    file.write(part, 0, count);
-                    if (file.size() > LARGEST) {
-                        chosen(name, null, name + " is too large to be a thermal photo.");
-                        return;
-                    }
-                }
-                chosen(name, file.toByteArray(), null);
+            file = contentOf(uri);
+            if (file == null) {
+                problem = name + " is too large to be a thermal photo.";
             }
-        } catch (Exception error) {
-            chosen(name, null, name + " could not be opened: " + error.getLocalizedMessage());
+        } catch (Exception | OutOfMemoryError error) {
+            String why = error.getLocalizedMessage();
+            problem = name + " could not be opened" + (why == null ? "." : ": " + why);
+        }
+        // Another photo may have been chosen while this one was downloaded.
+        if (uri == latest) {
+            chosen(name, file, problem);
+        }
+    }
+
+    /** Null if it is too large. */
+    private byte[] contentOf(Uri uri) throws IOException {
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            ByteArrayOutputStream file = new ByteArrayOutputStream();
+            byte[] part = new byte[1 << 16];
+            for (int count = input.read(part); count >= 0; count = input.read(part)) {
+                if (file.size() + count > LARGEST) {
+                    return null;
+                }
+                file.write(part, 0, count);
+            }
+            return file.toByteArray();
         }
     }
 

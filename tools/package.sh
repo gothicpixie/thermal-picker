@@ -150,12 +150,14 @@ android)
     export AR_aarch64_linux_android="$bin/llvm-ar"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
     target=aarch64-linux-android
-    cargo rustc --release --locked --lib --crate-type cdylib --target $target
+    # Phones with 16 KB memory pages need the option. An NDK before 28 leaves it out.
+    cargo rustc --release --locked --lib --crate-type cdylib --target $target -- \
+        -C link-arg=-Wl,-z,max-page-size=16384
 
     work="$target_dir/android"
     rm -rf "$work"
     mkdir -p "$work/res/mipmap-xxxhdpi" "$work/classes" "$work/apk/lib/arm64-v8a" "$work/apk/assets"
-    cp -R android/res/ "$work/res"
+    cp -R android/res/. "$work/res"
     cp assets/icon_android.png "$work/res/mipmap-xxxhdpi/icon_picture.png"
     "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
     # 1.2.3 is 10203.
@@ -178,7 +180,7 @@ android)
     # Only good for trying it out: everyone who builds the app has another key.
     key=$target_dir/android-test.keystore
     [ -f "$key" ] || "${JAVA_HOME:+$JAVA_HOME/bin/}keytool" -genkeypair -keystore "$key" \
-        -storepass for-tests -alias test -keyalg RSA -validity 10000 -dname "CN=Test" 2>/dev/null
+        -storepass for-tests -alias test -keyalg RSA -validity 10000 -dname "CN=Test"
     "$tools/apksigner" sign --ks "$key" --ks-pass pass:for-tests \
         --out "dist/Thermal Picker.apk" "$work/aligned.apk"
     rm -f "dist/Thermal Picker.apk.idsig"

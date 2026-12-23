@@ -21,8 +21,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- In its own process, because MainActivity ends the app's. Android would then
+             also end the apps that are still reading a file. -->
         <provider
             android:name=".ExportedFiles"
+            android:process=":exported"
             android:authorities="com.github.gothicpixie.thermalpicker.files"
             android:exported="false"
             android:grantUriPermissions="true" />

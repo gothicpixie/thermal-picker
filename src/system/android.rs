@@ -165,10 +165,10 @@ pub fn choose_photo(deliver: Deliver) {
 /// ended the app, if there is one.
 pub fn finish_choosing(deliver: Deliver) {
     let mut choosing = lock(&CHOOSING);
-    match std::mem::replace(&mut *choosing, Choosing::No) {
-        Choosing::Early(chosen) => deliver(chosen),
-        _ => *choosing = Choosing::Waiting(deliver),
+    if let Choosing::Early(chosen) = std::mem::replace(&mut *choosing, Choosing::No) {
+        deliver(chosen);
     }
+    *choosing = Choosing::Waiting(deliver);
 }
 
 #[jni_mangle("com.github.gothicpixie.thermalpicker.MainActivity")]
@@ -188,10 +188,9 @@ pub fn chosen<'a>(
         } else {
             Err(problem.to_string())
         };
-        let mut choosing = lock(&CHOOSING);
-        match std::mem::replace(&mut *choosing, Choosing::No) {
+        match &mut *lock(&CHOOSING) {
             Choosing::Waiting(deliver) => deliver(chosen),
-            _ => *choosing = Choosing::Early(chosen),
+            early => *early = Choosing::Early(chosen),
         }
         Ok::<_, Error>(())
     });
