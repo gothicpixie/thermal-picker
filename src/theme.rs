@@ -29,6 +29,8 @@ pub const HOT: Color32 = Color32::from_rgb(255, 125, 115);
 pub const COLD: Color32 = Color32::from_rgb(108, 224, 158);
 pub const SPOT: Color32 = Color32::from_rgb(92, 190, 255);
 pub const BOX: Color32 = Color32::from_rgb(255, 210, 74);
+/// Where someone knows the real temperature.
+pub const KNOWN: Color32 = Color32::from_rgb(201, 162, 255);
 pub const WARNING: Color32 = Color32::from_rgb(250, 187, 84);
 pub const ERROR: Color32 = Color32::from_rgb(255, 118, 108);
 

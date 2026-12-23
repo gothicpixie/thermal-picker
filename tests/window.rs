@@ -13,7 +13,8 @@ use eframe::egui::{
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use thermal_picker::app::{App, Outside};
-use thermal_picker::camera::{CameraError, Driver, Frame};
+use thermal_picker::camera::{CameraError, Driver, Offer};
+use thermal_picker::temperatures::Size;
 
 fn photo(name: &str) -> PathBuf {
     let path = format!("{}/tests/photos/{name}.jpg", env!("CARGO_MANIFEST_DIR"));
@@ -127,8 +128,18 @@ fn click_cell(window: &mut Harness<App>, column: f32, row: f32) {
 }
 
 fn click_cell_with(window: &mut Harness<App>, column: f32, row: f32, modifiers: Modifiers) {
+    click_share(
+        window,
+        (column + 0.5) / 256.0,
+        (row + 0.5) / 192.0,
+        modifiers,
+    );
+}
+
+/// Clicks this far across and down a photo of any shape.
+fn click_share(window: &mut Harness<App>, across: f32, down: f32, modifiers: Modifiers) {
     let area = window.get_by_label("Photo").rect();
-    let at = area.min + vec2(column + 0.5, row + 0.5) * (area.width() / 256.0);
+    let at = area.min + vec2(across, down) * area.size();
     window.event_modifiers(Event::PointerMoved(at), modifiers);
     for pressed in [true, false] {
         let button = Event::PointerButton {
@@ -622,40 +633,84 @@ fn spots_boxes_and_corrections_are_there_the_next_time() {
 }
 
 /// A camera that sees 20 °C on the left, 0.25 °C more with every pixel to the
-/// right. It counts how often it was switched on, and how often off.
-fn pretend_camera(on: Arc<AtomicUsize>, off: Arc<AtomicUsize>) -> Driver {
-    let frame = |i: u16| {
-        let pixels = || (0..192).flat_map(|_| 0..256u16);
-        let mut frame = Frame {
-            brightness: pixels().map(|x| x as u8).collect(),
-            raw: pixels().map(|x| 18_762 + x * 16).collect(),
-        };
-        frame.raw[0] += i % 8;
-        frame
-    };
-    Arc::new(move |feed| {
-        on.fetch_add(1, Ordering::Relaxed);
-        for _calibration in 0..3 {
-            (0..30).for_each(|i| feed.send(frame(i)));
-            (0..11).for_each(|_| feed.send(frame(29)));
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        let mut i = 0;
-        while feed.is_wanted() {
-            feed.send(frame(i));
-            i = i.wrapping_add(1);
-            std::thread::sleep(Duration::from_millis(4));
-        }
-        off.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    })
+/// right.
+#[derive(Clone, Copy)]
+struct Pretend {
+    name: &'static str,
+    /// The picture, and as many rows with temperatures below it.
+    size: Size,
+    /// The number it sends for 0 °C, and for each degree.
+    zero: f32,
+    steps: f32,
+}
+
+const HT_203H: Pretend = Pretend {
+    name: "USB Camera",
+    size: Size::new(256, 192),
+    zero: 273.15 * 64.0,
+    steps: 64.0,
+};
+
+impl Pretend {
+    /// Every `start` of the camera gives a slightly different picture.
+    fn frame(self, start: usize, i: usize) -> Vec<u8> {
+        let Size { columns, rows } = self.size;
+        let pixels = (0..rows).flat_map(|_| 0..columns);
+        let picture = pixels.clone().enumerate();
+        let picture = picture.map(|(at, x)| if at == 0 { start * 20 } else { x });
+        let picture = picture.flat_map(|brightness| [brightness as u8, 128]);
+        let number = |x: usize| (self.zero + self.steps * (20.0 + 0.25 * x as f32)) as u16;
+        let numbers = pixels.enumerate().map(|(at, x)| {
+            // So that no two frames in a row are the same.
+            let change = if at == 0 { i % 8 } else { 0 };
+            number(x) + change as u16
+        });
+        picture.chain(numbers.flat_map(u16::to_le_bytes)).collect()
+    }
+
+    fn driver(self) -> Driver {
+        self.counted(Arc::default(), Arc::default())
+    }
+
+    /// Counts how often it was switched on, and how often off.
+    fn counted(self, on: Arc<AtomicUsize>, off: Arc<AtomicUsize>) -> Driver {
+        Arc::new(move |feed| {
+            let Size { columns, rows } = self.size;
+            let offer = |device: &str, sizes: &[Size]| Offer {
+                device: device.into(),
+                sizes: sizes.to_vec(),
+            };
+            let offers = [
+                offer("Webcam", &[Size::new(640, 480), Size::new(1280, 720)]),
+                offer(self.name, &[Size::new(columns, rows * 2)]),
+            ];
+            assert_eq!(feed.choose(&offers), Some((1, offers[1].sizes[0])));
+            on.fetch_add(1, Ordering::Relaxed);
+            static STARTS: AtomicUsize = AtomicUsize::new(0);
+            let start = STARTS.fetch_add(1, Ordering::Relaxed);
+            let send = |i: usize| feed.receive(&self.frame(start, i), columns * 2);
+            for _calibration in 0..3 {
+                (0..30).for_each(send);
+                (0..11).for_each(|_| send(29));
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            let mut i = 0;
+            while feed.is_wanted() {
+                send(i);
+                i += 1;
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            off.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
 }
 
 #[test]
 fn a_photo_taken_with_the_camera_keeps_its_temperatures() {
     let folder = folder();
     let (on, off) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let mut window = window_in(&folder, pretend_camera(on.clone(), off.clone()));
+    let mut window = window_in(&folder, HT_203H.counted(on.clone(), off.clone()));
     click_button(&mut window, "Take photo…");
     wait_for(&mut window, "calibrating");
     // Not yet: the temperatures are still wrong.
@@ -764,4 +819,144 @@ fn an_export_has_the_picture_and_a_table() {
     window.run();
     window.get_by_label_contains("other.csv already exists");
     assert_eq!(std::fs::read(folder.join("other.csv")).unwrap(), b"mine");
+}
+
+fn take_photo(window: &mut Harness<App>, hint: &str) {
+    click_button(window, "Take photo…");
+    wait_for(window, hint);
+    click_button(window, "Take photo");
+    window.run();
+}
+
+/// The selected spot really is this warm.
+fn type_real_temperature(window: &mut Harness<App>, text: &str) {
+    let fields = window.query_all_by_role(Role::TextInput);
+    fields.last().unwrap().focus();
+    window.run();
+    window.event(Event::Text(text.into()));
+    window.run();
+    click_button(window, "Use");
+    window.run();
+}
+
+const NEW_CAMERA: &str = "Take a photo of something whose temperature you know.";
+const KNOWN_CAMERA: &str = "Aim the camera, then take the photo.";
+
+#[test]
+fn a_new_camera_is_confirmed_with_one_temperature_and_remembered() {
+    let folder = folder();
+    let camera = Pretend {
+        name: "Other camera",
+        size: Size::new(160, 120),
+        zero: 27_315.0,
+        steps: 100.0,
+    };
+    let mut window = window_in(&folder, camera.driver());
+    take_photo(&mut window, NEW_CAMERA);
+    window.get_by_label_contains("“Other camera” is new to the app");
+    window.get_by_label_contains("such as ice water at 32\u{a0}°F");
+    // 40 pixels from the left it is 30 °C, or 86 °F.
+    click_share(&mut window, 40.5 / 160.0, 0.5, Modifiers::NONE);
+    window.get_by_label("86.0 °F");
+    type_real_temperature(&mut window, "140");
+    window.get_by_label_contains("say 86.0\u{a0}°F where 140.0\u{a0}°F was typed.");
+    window.get_by_label("reads 86.0 °F");
+    type_real_temperature(&mut window, "84,5");
+    assert!(window.query_by_label("Remove known 140.0 °F").is_none());
+    window.get_by_label_contains("The temperatures agree with the one that is known.");
+    let export = folder.join("result");
+    window.state_mut().export_to(&export);
+    let table = std::fs::read_to_string(export.with_extension("csv")).unwrap();
+    assert!(table.contains("Note,The temperatures agree with the one that is known.\r\n"));
+    drop(window);
+
+    let mut window = window_in(&folder, camera.driver());
+    take_photo(&mut window, KNOWN_CAMERA);
+    window.get_by_label_contains("its temperatures were checked before.");
+    click_button(&mut window, "Forget this camera");
+    window.get_by_label_contains("“Other camera” is new to the app");
+    click_button(&mut window, "Take photo…");
+    wait_for(&mut window, NEW_CAMERA);
+}
+
+#[test]
+fn a_new_camera_without_degrees_learns_them_from_two_temperatures() {
+    let folder = folder();
+    let camera = Pretend {
+        name: "Sensor",
+        size: Size::new(200, 150),
+        zero: 7000.0,
+        steps: 31.0,
+    };
+    let mut window = window_in(&folder, camera.driver());
+    take_photo(&mut window, NEW_CAMERA);
+    window.get_by_label_contains("does not say what its numbers are in degrees");
+    assert!(window.query_by_label("Whole photo").is_none());
+    window.get_by_label("Show in °C").click();
+    window.run();
+    let click = |window: &mut Harness<App>, column: f32| {
+        click_share(window, (column + 0.5) / 200.0, 0.3, Modifiers::NONE);
+    };
+    click(&mut window, 20.0); // 25 °C.
+    window.get_by_label("?");
+    type_real_temperature(&mut window, "25");
+    window.get_by_label_contains("One known temperature is not enough");
+    window.get_by_label_contains("Add a spot at least 10\u{a0}°C warmer or colder.");
+    click(&mut window, 180.0); // 65 °C.
+    type_real_temperature(&mut window, "65");
+    window.get_by_label_contains("The temperatures are worked out from the 2 that are known.");
+    click(&mut window, 100.0);
+    window.get_by_label("45.0 °C");
+    window.get_by_label("Whole photo");
+    drop(window);
+
+    let mut window = window_in(&folder, camera.driver());
+    take_photo(&mut window, KNOWN_CAMERA);
+    window.get_by_label("Show in °C").click();
+    window.run();
+    click(&mut window, 100.0);
+    window.get_by_label("45.0 °C");
+}
+
+#[test]
+fn a_grey_photo_from_another_app_is_read_with_two_temperatures() {
+    let folder = folder();
+    // Taller than wide, and darker where it is warmer: 0 °C at the top and 100 °C
+    // at the bottom.
+    let other = folder.join("other.png");
+    let grey = |_, y: u32| image::Luma([(240 - y * 200 / 639) as u8]);
+    image::GrayImage::from_fn(480, 640, grey)
+        .save(&other)
+        .unwrap();
+    let no_camera: Driver = Arc::new(|_| Err(CameraError::NotFound));
+    let mut window = window_in(&folder, no_camera.clone());
+    drop_file(&mut window, &other);
+    window.get_by_label_contains("This photo does not say how warm anything is.");
+    window.get_by_label("Show in °C").click();
+    window.run();
+    let area = window.get_by_label("Photo").rect();
+    assert!((area.height() / area.width() - 4.0 / 3.0).abs() < 0.02);
+    for (down, text) in [(0.1, "10"), (0.8, "80")] {
+        click_share(&mut window, 0.5, down, Modifiers::NONE);
+        type_real_temperature(&mut window, text);
+    }
+    click_share(&mut window, 0.2, 0.5, Modifiers::NONE);
+    let reads_50 = |window: &Harness<App>| {
+        let near = (490..=510).map(|tenths| format!("Spot 3: {}.{} °C", tenths / 10, tenths % 10));
+        near.into_iter()
+            .any(|text| window.query_by_label(&text).is_some())
+    };
+    assert!(reads_50(&window));
+    window.state_mut().export_to(&folder.join("result"));
+    let picture = image::open(folder.join("result.png")).unwrap();
+    assert!(picture.height() == 2560 && picture.width().abs_diff(1920) < 3);
+    drop(window);
+
+    let mut window = window_in(&folder, no_camera);
+    drop_file(&mut window, &other);
+    window.get_by_label("Show in °C").click();
+    window.run();
+    assert!(reads_50(&window));
+    click_button(&mut window, "Remove known 80.0 °C");
+    window.get_by_label_contains("One known temperature is not enough");
 }

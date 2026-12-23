@@ -6,8 +6,7 @@ use eframe::egui::{
     Vec2, vec2,
 };
 
-use crate::photo::{COLUMNS, HEIGHT, ROWS, WIDTH};
-use crate::temperatures::Selection;
+use crate::temperatures::{Selection, Size};
 use crate::theme;
 
 /// How close to a spot or a box's corner, in points, a mouse grabs it.
@@ -23,27 +22,29 @@ const SHADE: Color32 = Color32::from_rgba_premultiplied(10, 11, 13, 215);
 #[derive(Clone, Copy)]
 pub struct View {
     pub area: Rect,
+    /// Of the photo, in sensor pixels.
+    size: Size,
     /// How close to something it can be grabbed.
     pub reach: f32,
 }
 
 impl View {
-    pub fn new(area: Rect, by_finger: bool) -> Self {
+    pub fn new(area: Rect, size: Size, by_finger: bool) -> Self {
         let reach = if by_finger { FINGER_REACH } else { REACH };
-        Self { area, reach }
+        Self { area, size, reach }
     }
 
     /// Size of a sensor pixel on screen.
     fn cell(self) -> f32 {
-        self.area.width() / COLUMNS as f32
+        self.area.width() / self.size.columns as f32
     }
 
     /// The nearest sensor pixel, also for places outside the photo.
     pub fn cell_at(self, at: Pos2) -> (usize, usize) {
         let offset = (at - self.area.min) / self.cell();
         (
-            (offset.x.max(0.0) as usize).min(COLUMNS - 1),
-            (offset.y.max(0.0) as usize).min(ROWS - 1),
+            (offset.x.max(0.0) as usize).min(self.size.columns - 1),
+            (offset.y.max(0.0) as usize).min(self.size.rows - 1),
         )
     }
 
@@ -80,9 +81,9 @@ impl View {
     }
 }
 
-/// The largest place for a photo in this room.
-pub fn fit(room: Rect) -> Rect {
-    let photo = vec2(WIDTH as f32, HEIGHT as f32);
+/// The largest place for a photo of this size in this room.
+pub fn fit(room: Rect, size: Size) -> Rect {
+    let photo = vec2(size.columns as f32, size.rows as f32);
     let scale = (room.size() / photo).min_elem();
     Rect::from_center_size(room.center(), photo * scale)
 }
@@ -166,7 +167,7 @@ pub fn draw_line_tag(painter: &Painter, a: Pos2, b: Pos2, text: &str, taken: &mu
     let area = text_box(painter, text, theme::SPOT, |size| {
         let photo = painter.clip_rect();
         let places = on_line.into_iter().chain(beside);
-        let corner = |middle: Pos2| (middle - size / 2.0).clamp(photo.min, photo.max - size);
+        let corner = |middle: Pos2| inside(middle - size / 2.0, size, photo);
         let is_free = |corner: &Pos2| {
             let area = Rect::from_min_size(*corner, size).expand(2.0);
             !taken
@@ -191,7 +192,8 @@ pub fn draw_average_tag(
     let photo = painter.clip_rect();
     let text = painter.layout_no_wrap(text.into(), theme::bold(13.0), theme::BOX);
     let size = text.size() + PADDING * 2.0;
-    let left = (outline.center().x - size.x / 2.0).clamp(photo.left(), photo.right() - size.x);
+    let middle = Pos2::new(outline.center().x - size.x / 2.0, photo.top());
+    let left = inside(middle, size, photo).x;
     let below = outline.bottom() + 7.0;
     let places = [below, outline.bottom() - 7.0 - size.y].map(|top| Pos2::new(left, top));
     let areas = places.map(|corner| Rect::from_min_size(corner, size));
@@ -211,9 +213,14 @@ pub fn draw_tag(painter: &Painter, at: Pos2, lean: f32, text: &str, colour: Colo
         if corner.x + size.x > photo.right() {
             corner.x = at.x - 13.0 - size.x;
         }
-        corner.y = corner.y.clamp(photo.top(), photo.bottom() - size.y);
-        corner
+        inside(corner, size, photo)
     })
+}
+
+/// The nearest place to `corner` where all of it is on the photo. A photo may be
+/// smaller than that, and then it starts at the photo's edge.
+fn inside(corner: Pos2, size: Vec2, photo: Rect) -> Pos2 {
+    corner.min(photo.max - size).max(photo.min)
 }
 
 /// Text with its middle here.

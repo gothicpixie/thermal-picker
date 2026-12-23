@@ -5,6 +5,8 @@ use std::fmt;
 use image::DynamicImage;
 use image::imageops::FilterType;
 
+use crate::temperatures::Size;
+
 pub const WIDTH: usize = 1280;
 pub const HEIGHT: usize = 960;
 
@@ -13,6 +15,7 @@ pub const HEIGHT: usize = 960;
 pub const CELL: usize = 5;
 pub const COLUMNS: usize = WIDTH / CELL;
 pub const ROWS: usize = HEIGHT / CELL;
+pub const SIZE: Size = Size::new(COLUMNS, ROWS);
 
 pub struct Photo {
     pixels: Vec<[u8; 3]>,

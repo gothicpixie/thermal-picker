@@ -12,9 +12,13 @@ repository's **Security** tab.
 
 ## Ask for another camera
 
-Only the HTi HT-203H is supported so far. The camera form asks for what is needed
-to add another one: a photo from its app with temperatures printed on it, or the
-sizes of the pictures it sends over USB.
+The app tries to work out by itself what a camera sends. Once you have confirmed a
+temperature, it writes a small file about the camera. The camera form asks for that
+file, or for what is needed if the app cannot read the camera.
+
+To add a camera to the app, put its file in `assets/cameras`, take out the line with
+`device`, set `name` to its maker and model, and list the file in `BUILT_IN` in
+`src/model.rs`. A new file name is all that has to change in the code.
 
 ## Change the code
 
@@ -34,6 +38,8 @@ for every pull request. With the camera plugged in, this tests that too:
 | `src/open_photo.rs`, `src/panel.rs`, `src/view.rs` | Spots and boxes, the readings beside the photo, and drawing on it |
 | `src/photo.rs`, `src/marks.rs`, `src/label.rs`, `src/thermal.rs` | Reading photos from the phone app |
 | `src/camera.rs`, `src/camera/`, `src/camera_photo.rs` | The camera, and photos taken with it |
+| `src/model.rs`, `assets/cameras/` | What the app knows about each camera |
+| `src/numbers.rs`, `src/known.rs`, `src/grey_photo.rs` | New cameras and photos from other apps, and the temperatures someone typed for them |
 | `src/system/` | What differs between computers and iPhones |
 | `tools/` | Building the apps, icons and test photos |
 

@@ -248,7 +248,8 @@ pub fn banner(ui: &mut Ui, tone: Tone, text: &str) {
             ui.horizontal_top(|ui| {
                 let icon = RichText::new(tone.icon()).font(theme::body(17.0));
                 ui.label(icon.color(tone.colour()));
-                let text = RichText::new(text)
+                // Never a number on one line and its unit on the next.
+                let text = RichText::new(text.replace(" °", "\u{a0}°"))
                     .font(theme::body(12.5))
                     .color(theme::TEXT);
                 ui.add(egui::Label::new(text).wrap());

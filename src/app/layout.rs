@@ -70,6 +70,7 @@ impl eframe::App for App {
                 });
             });
         }
+        self.learn();
         self.keep_work();
         self.message(&ctx, is_narrow);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -258,7 +259,8 @@ impl App {
                 // The photo stays in sight while the readings scroll below it.
                 let width = ui.available_width();
                 let share = if is_typing { 0.4 } else { 0.6 };
-                let height = (width * 0.75).min(ui.available_height() * share);
+                let shape = photo.size.rows as f32 / photo.size.columns as f32;
+                let height = (width * shape).min(ui.available_height() * share);
                 ui.allocate_ui(vec2(width, height), |ui| {
                     photo.picture(ui, self.unit, false);
                 });

@@ -1,5 +1,17 @@
 # Changes
 
+## Next version
+
+- Use other thermal cameras that the computer sees as a webcam. The app works out what
+  they send. One temperature you know confirms it, or two if the camera's numbers are
+  not in degrees. It then remembers the camera.
+- Open white hot and black hot photos of any shape from other apps, and read them with
+  two temperatures you know.
+- A thermal camera is found even if another webcam is broken or in use on Windows.
+
+Photos taken with an HT-203H still open in version 0.5.0. Those from other cameras
+need this version.
+
 ## 0.5.0
 
 The first public version, for macOS and Windows 11.

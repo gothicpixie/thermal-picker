@@ -12,7 +12,8 @@ use eframe::egui::{
 use egui_phosphor::regular as icons;
 
 use crate::camera::{Camera, CameraError, Driver, Frame, Sight};
-use crate::photo::{COLUMNS, ROWS};
+use crate::model::Remembered;
+use crate::photo::SIZE;
 use crate::temperatures::{Selection, Unit};
 use crate::theme;
 use crate::view::{self, View};
@@ -37,7 +38,7 @@ pub enum Choice {
 }
 
 impl Aim {
-    pub fn start(ctx: &egui::Context, driver: Driver) -> Self {
+    pub fn start(ctx: &egui::Context, driver: Driver, cameras: Arc<Remembered>) -> Self {
         let is_shown = Arc::new(AtomicBool::new(true));
         let (ctx, wanted) = (ctx.clone(), is_shown.clone());
         let wake = move || {
@@ -46,7 +47,7 @@ impl Aim {
             }
         };
         Self {
-            camera: Camera::start(driver, wake),
+            camera: Camera::start(driver, cameras, wake),
             is_shown,
             last_shown: Instant::now(),
             sight: None,
@@ -82,7 +83,9 @@ impl Aim {
             return Ok(());
         };
         if self.is_shown() {
-            let picture = ColorImage::from_gray([COLUMNS, ROWS], &sight.frame.brightness);
+            let size = sight.frame.model.size;
+            let brightness = &sight.frame.brightness;
+            let picture = ColorImage::from_gray([size.columns, size.rows], brightness);
             let options = egui::TextureOptions::LINEAR;
             match &mut self.texture {
                 Some(texture) => texture.set(picture, options),
@@ -100,7 +103,10 @@ impl Aim {
         let whole = ui.available_rect_before_wrap();
         let (above, below) = whole.split_top_bottom_at_y(whole.bottom() - CONTROLS);
 
-        let area = view::fit(above);
+        let model = self.sight.as_ref().map(|sight| &sight.frame.model);
+        let is_confirmed = model.is_none_or(|model| model.confirmed);
+        let size = model.map_or(SIZE, |model| model.size);
+        let area = view::fit(above, size);
         let response = ui.allocate_rect(area, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "Camera"));
         let painter = ui.painter_at(area);
@@ -108,16 +114,16 @@ impl Aim {
         if let (Some(texture), Some(sight)) = (&self.texture, &self.sight) {
             view::draw_photo(&painter, area, texture.id(), 8.0);
             if is_ready {
-                draw_temperatures(&painter, View::new(area, false), &sight.frame, unit);
+                draw_temperatures(&painter, View::new(area, size, false), &sight.frame, unit);
             }
         } else {
             let place = Rect::from_center_size(area.center(), Vec2::splat(28.0));
             egui::Spinner::new().color(theme::SOFT).paint_at(ui, place);
         }
-        let (state, colour) = if is_ready {
-            ("Ready", theme::COLD)
-        } else {
-            ("Calibrating", theme::WARNING)
+        let (state, colour) = match (is_ready, is_confirmed) {
+            (false, _) => ("Calibrating", theme::WARNING),
+            (true, false) => ("Ready · new camera", theme::WARNING),
+            (true, true) => ("Ready", theme::COLD),
         };
         draw_state(&painter, area.left_top() + vec2(12.0, 12.0), state, colour);
 
@@ -139,10 +145,10 @@ impl Aim {
         if cancel.inner || ui.input(|i| i.key_pressed(Key::Escape)) {
             choice = Some(Choice::Cancel);
         }
-        let hint = if is_ready {
-            "Aim the camera, then take the photo."
-        } else {
-            "The camera is calibrating itself. This takes about 20 seconds."
+        let hint = match (is_ready, is_confirmed) {
+            (false, _) => "The camera is calibrating itself. This takes about 20 seconds.",
+            (true, false) => "Take a photo of something whose temperature you know.",
+            (true, true) => "Aim the camera, then take the photo.",
         };
         let place = Rect::from_center_size(middle + vec2(0.0, 52.0), vec2(below.width(), 18.0));
         ui.put(
@@ -220,9 +226,11 @@ fn draw_state(painter: &egui::Painter, at: Pos2, text: &str, colour: Color32) {
 
 /// The highest, lowest and middle temperature.
 fn draw_temperatures(painter: &egui::Painter, view: View, frame: &Frame, unit: Unit) {
-    let temperatures = frame.temperatures();
-    let everything = Selection::between((0, 0), (COLUMNS - 1, ROWS - 1));
-    let Some(found) = temperatures.summary(everything, unit) else {
+    let Some(temperatures) = frame.temperatures() else {
+        return;
+    };
+    let size = frame.model.size;
+    let Some(found) = temperatures.summary(Selection::everything(size), unit) else {
         return;
     };
     for (pixel, colour) in [(found.highest, theme::HOT), (found.lowest, theme::COLD)] {
@@ -231,7 +239,7 @@ fn draw_temperatures(painter: &egui::Painter, view: View, frame: &Frame, unit: U
         let text = crate::open_photo::show(pixel.reading, unit);
         view::draw_tag(painter, at, 0.0, &text, colour);
     }
-    let (column, row) = (COLUMNS / 2, ROWS / 2);
+    let (column, row) = (size.columns / 2, size.rows / 2);
     let middle = view.cell_area(column, row).center();
     for (width, colour) in [(4.0, Color32::BLACK), (2.0, Color32::WHITE)] {
         for arm in [vec2(12.0, 0.0), vec2(0.0, 12.0)] {

@@ -1,5 +1,5 @@
 name: Another camera
-description: Ask for a thermal camera that Thermal Picker does not know yet
+description: Tell how another thermal camera works with Thermal Picker, or ask for one it cannot read
 title: "Camera: "
 labels: [camera]
 body:
@@ -9,6 +9,23 @@ body:
       label: Maker and model
     validations:
       required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happens after you plug it in and choose Take photo?
+      description: >-
+        Is the picture right? Which temperature did you compare, and what did the app
+        say?
+  - type: textarea
+    id: file
+    attributes:
+      label: The app's file about it
+      description: >-
+        Once you have confirmed a temperature, the app writes one. On a Mac, choose Go >
+        Go to Folder in Finder and enter `~/Library/Application Support/Thermal
+        Picker/Cameras`. On Windows, enter `%APPDATA%\Thermal Picker\Cameras` in File
+        Explorer. Open the file with a text editor and copy its text here.
+      render: json
   - type: textarea
     id: photo
     attributes:
@@ -22,10 +39,10 @@ body:
     attributes:
       label: What it sends over USB
       description: >-
-        Leave this out if you are not sure. On a Mac with ffmpeg and the camera
-        plugged in, `ffmpeg -f avfoundation -list_devices true -i ""` shows its
-        number. `ffmpeg -f avfoundation -framerate 1 -i NUMBER` then fails and lists
-        the picture sizes it offers. Copy those here.
+        Only if the app cannot read the camera, and leave it out if you are not sure. On
+        a Mac with ffmpeg and the camera plugged in, `ffmpeg -f avfoundation
+        -list_devices true -i ""` shows its number. `ffmpeg -f avfoundation -framerate 1
+        -i NUMBER` then fails and lists the picture sizes it offers. Copy those here.
       render: text
   - type: checkboxes
     id: test

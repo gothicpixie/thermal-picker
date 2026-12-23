@@ -1,9 +1,10 @@
 # How it works, and how accurate it is
 
-Thermal Picker reads two kinds of photos. Those it takes itself hold the
+Thermal Picker reads three kinds of photos. Those it takes itself hold the
 temperature the camera measured for every pixel. Those saved by HTi's phone app
 seem to hold no temperatures except the ones printed on them, so the app works
-the rest out from the brightness.
+the rest out from the brightness. For grey photos from other apps, someone has to
+type two temperatures first.
 
 ## Photos from the phone app
 
@@ -63,6 +64,41 @@ extra block of the PNG file.
 These photos hold what the camera itself reports. After calibrating, its readings
 of a still scene stayed within about 0.5 °F for half a minute. They have not been
 compared with the phone app or with another thermometer.
+
+## Cameras the app does not know
+
+What the app knows about a camera is a small file in
+[`assets/cameras`](../assets/cameras): the size of the picture it sends, which rows
+hold the temperatures, and what their numbers mean. For any other camera,
+[`src/camera/recognise.rs`](../src/camera/recognise.rs) works this out from the first
+pictures:
+
+1. **Which device.** Cameras it knows come first. After those it tries webcams with
+   small or unusually tall pictures, but never one that also offers large ones.
+2. **Where.** The temperatures are in one half of a tall picture, or fill a small
+   one. Read the right way around, they change little from one pixel to the next.
+   Ordinary pictures do not look like that.
+3. **Which unit.** Cameras send steps of 1/10, 1/16, 1/64 or 1/100 K. With only one
+   of these is a normal view between -30 and 100 °C. If none fits, the numbers are
+   not in degrees, and it takes two known temperatures to turn them into some.
+
+Five pictures in a row have to give the same answer. It stays a guess until someone
+types a temperature they know. [`src/known.rs`](../src/known.rs) then compares: up to
+4 °C apart is fine. Otherwise it draws a straight line through two or more known
+temperatures that are at least 10 °C apart, and only accepts it if it misses none of
+them by more than 4 °C.
+
+This was tested with made-up cameras in many sizes, and with a recording of the
+HT-203H whose edge was cut off so that the app did not know it. It found the right
+rows and the right unit. No other real camera has been tried.
+
+## Grey photos from other apps
+
+[`src/grey_photo.rs`](../src/grey_photo.rs) leaves out everything coloured, because
+that was drawn over the picture. The brightness of the rest turns into degrees with
+the same straight line. That is exact only if the app that saved the photo did not
+change its contrast unevenly, which a third known temperature can show. Pure white and
+black read as "≥" or "≤", because it could be hotter or colder there.
 
 ## Gradients
 

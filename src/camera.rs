@@ -1,15 +1,18 @@
-//! The thermal camera itself, plugged into the computer by USB.
+//! A thermal camera plugged into the computer by USB.
 //!
-//! To the computer it is a webcam with an unusual picture, 256 x 384. The top
-//! half is what the camera shows, white hot. The bottom half holds the
-//! temperature of each pixel in the top half.
+//! To the computer it is a webcam with an unusual picture: some of its rows hold
+//! a number for each pixel that rises with its temperature. The app compares the
+//! first pictures with the cameras it knows, and works out the rest by itself.
 
+use std::cmp::Reverse;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::photo::{COLUMNS, ROWS};
-use crate::temperatures::{Reading, Temperatures, Unit};
+use crate::model::{Model, Remembered, built_in};
+use crate::temperatures::{Reading, Size, Temperatures, Unit};
+
+use recognise::{Answer, Recogniser};
 
 #[cfg(target_os = "macos")]
 #[path = "camera/mac.rs"]
@@ -17,6 +20,8 @@ mod platform;
 #[cfg(windows)]
 #[path = "camera/windows.rs"]
 mod platform;
+#[path = "camera/recognise.rs"]
+mod recognise;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     pub fn run(_: &super::Feed) -> Result<(), super::CameraError> {
@@ -24,15 +29,9 @@ mod platform {
     }
 }
 
-/// Size of the picture that sets this camera apart from other webcams.
-const WIDTH: usize = COLUMNS;
-const HEIGHT: usize = ROWS * 2;
-
-/// The camera sends temperatures in steps of 1/64 kelvin.
-const STEPS: f32 = 64.0;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
+    pub model: Arc<Model>,
     /// The picture, row by row. Black is 0.
     pub brightness: Vec<u8>,
     /// The temperatures as the camera sends them.
@@ -40,61 +39,93 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Reads a YUYV picture whose rows start `stride` bytes apart. `None` if it
-    /// is too small.
-    pub fn from_yuyv(data: &[u8], stride: usize) -> Option<Self> {
-        if stride < WIDTH * 2 || data.len() < stride * (HEIGHT - 1) + WIDTH * 2 {
+    /// Reads a picture with two bytes per pixel, whose rows start `stride` bytes
+    /// apart. `None` if it is too small.
+    pub fn read(model: &Arc<Model>, data: &[u8], stride: usize) -> Option<Self> {
+        let (sends, size) = (model.sends, model.size);
+        let width = sends.columns * 2;
+        if stride < width || data.len() < stride * (sends.rows - 1) + width {
             return None;
         }
-        let rows = || {
-            data.chunks(stride)
-                .map(|row| row[..WIDTH * 2].as_chunks().0)
+        let part = |first: usize| {
+            let rows = data.chunks(stride).skip(first).take(size.rows);
+            rows.flat_map(|row| row[..width].as_chunks().0)
+        };
+        let number = if model.big_endian {
+            u16::from_be_bytes
+        } else {
+            u16::from_le_bytes
+        };
+        let raw: Vec<u16> = part(model.temperature_row).map(|&b| number(b)).collect();
+        let brightness = match model.picture_row {
+            Some(first) => part(first).map(|&[brightness, _]| brightness).collect(),
+            None => as_picture(&raw),
         };
         Some(Self {
-            brightness: rows()
-                .take(ROWS)
-                .flat_map(|row| row.iter().map(|&[brightness, _]| brightness))
-                .collect(),
-            raw: rows()
-                .skip(ROWS)
-                .take(ROWS)
-                .flat_map(|row| row.iter().map(|&bytes| u16::from_le_bytes(bytes)))
-                .collect(),
+            model: model.clone(),
+            brightness,
+            raw,
         })
     }
 
-    /// Just after it starts, the camera sends a black picture or noise.
+    /// The differences between pixels beside each other.
+    fn steps(&self) -> Vec<u16> {
+        let rows = self.raw.chunks(self.model.size.columns);
+        rows.flat_map(|row| row.windows(2).map(|pair| pair[0].abs_diff(pair[1])))
+            .collect()
+    }
+
+    /// Just after it starts, a camera may send a black picture or noise.
     fn is_picture(&self) -> bool {
         if self.brightness.iter().all(|b| *b == self.brightness[0]) {
             return false;
         }
-        let rows = self.raw.chunks(COLUMNS);
-        let mut steps: Vec<u16> = rows
-            .flat_map(|row| row.windows(2).map(|pair| pair[0].abs_diff(pair[1])))
-            .collect();
+        let mut steps = self.steps();
         let middle = steps.len() / 2;
-        let (_, median, _) = steps.select_nth_unstable(middle);
-        f32::from(*median) < STEPS
+        let median = f32::from(*steps.select_nth_unstable(middle).1);
+        match self.model.scale {
+            Some(scale) => median < scale.steps_per_degree.abs(),
+            None => {
+                let (low, high) = (self.raw.iter().min(), self.raw.iter().max());
+                let range = high.zip(low).map_or(0, |(high, low)| high - low);
+                median * 8.0 < f32::from(range)
+            }
+        }
     }
 
-    pub fn temperatures(&self) -> Temperatures {
-        measured(&self.raw)
+    /// `None` if nobody knows what the numbers mean.
+    pub fn temperatures(&self) -> Option<Temperatures> {
+        let scale = self.model.scale?;
+        let numbers = self.raw.iter().map(|&raw| Some(f32::from(raw)));
+        let celsius = numbers.map(|number| number.map(|n| Reading::exactly(scale.celsius(n))));
+        let size = self.model.size;
+        Some(Temperatures::new(
+            size,
+            Unit::Celsius,
+            celsius.collect(),
+            Vec::new(),
+        ))
     }
 }
 
-/// Temperatures from the numbers the camera sends. There must be one for every
-/// pixel.
-pub fn measured(raw: &[u16]) -> Temperatures {
-    let celsius = |raw: &u16| f32::from(*raw) / STEPS - 273.15;
-    let readings = raw.iter().map(|raw| Some(Reading::exactly(celsius(raw))));
-    Temperatures::new(Unit::Celsius, readings.collect(), Vec::new())
+/// A white hot picture from the temperatures alone. The most extreme pixels do
+/// not count, or one hot spot would leave everything else black.
+fn as_picture(raw: &[u16]) -> Vec<u8> {
+    let mut sorted = raw.to_vec();
+    sorted.sort_unstable();
+    let at = |share: usize| f32::from(sorted[(sorted.len() - 1) * share / 200]);
+    let (black, white) = (at(1), at(199));
+    let range = (white - black).max(1.0);
+    let brightness = |&raw: &u16| ((f32::from(raw) - black) / range * 255.0) as u8;
+    raw.iter().map(brightness).collect()
 }
 
 /// Follows the camera until its temperatures can be trusted.
 ///
-/// After it starts, the camera closes its shutter three times in 14 seconds to
+/// After it starts, the HT-203H closes its shutter three times in 14 seconds to
 /// calibrate itself. Until the third time, its temperatures are off by up to
-/// 25 °F. While the shutter is closed it repeats the last frame.
+/// 25 °F. While the shutter is closed it repeats the last frame. Other cameras
+/// have a shutter too, so they get the same time.
 #[derive(Default)]
 struct WarmUp {
     last: Vec<u16>,
@@ -157,6 +188,8 @@ pub enum CameraError {
     NotFound,
     NotAllowed,
     Lost,
+    /// It is there, but the app cannot tell what it sends.
+    Unreadable(String),
     Failed(String),
 }
 
@@ -181,6 +214,11 @@ impl fmt::Display for CameraError {
                 f,
                 "The camera stopped sending. Check the plug and try again."
             ),
+            Self::Unreadable(name) => write!(
+                f,
+                "“{name}” is plugged in, but it does not send temperatures in a way this app can \
+                 read. If it is a thermal camera, ask for it on the app's page on GitHub."
+            ),
             Self::Failed(reason) => write!(f, "The camera could not be started: {reason}"),
         }
     }
@@ -197,17 +235,36 @@ pub fn driver() -> Option<Driver> {
     is_supported.then(|| Arc::new(platform::run) as Driver)
 }
 
-/// Where a driver delivers its frames.
+/// A camera that is plugged in, and the pictures it can send.
+pub struct Offer {
+    pub device: String,
+    pub sizes: Vec<Size>,
+}
+
+/// Tells a driver which camera to use, and takes its pictures.
 #[derive(Clone)]
 pub struct Feed {
     shared: Arc<Shared>,
+    cameras: Arc<Remembered>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 struct Shared {
     latest: Mutex<Result<Option<Sight>, CameraError>>,
-    warm_up: Mutex<WarmUp>,
+    source: Mutex<Source>,
     unwanted: AtomicBool,
+}
+
+/// The camera that was chosen.
+#[derive(Default)]
+struct Source {
+    /// Everything that was chosen so far.
+    tried: Vec<(String, Size)>,
+    recogniser: Option<Recogniser>,
+    model: Option<Arc<Model>>,
+    warm_up: WarmUp,
+    /// It sends no temperatures, so another one should be tried.
+    is_wrong: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -215,19 +272,105 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Feed {
-    pub fn send(&self, frame: Frame) {
-        let warm_up = lock(&self.shared.warm_up).follow(&frame);
-        self.put(Ok(Some(Sight { frame, warm_up })));
+    /// Which of these cameras to use, and which of its pictures. Each is only
+    /// chosen once, until none is left that might be a thermal camera.
+    pub fn choose(&self, offers: &[Offer]) -> Option<(usize, Size)> {
+        let mut source = lock(&self.shared.source);
+        let is_new = |device: &str, size: Size| {
+            let tried = source.tried.iter();
+            !tried.into_iter().any(|t| t.0 == device && t.1 == size)
+        };
+        let rank = |offer: &Offer, size: Size| {
+            if self.cameras.has(&offer.device, size) {
+                Some(0)
+            } else if built_in().iter().any(|model| model.sends == size) {
+                Some(1)
+            } else {
+                is_unusual(offer, size).then_some(2)
+            }
+        };
+        let all = offers.iter().enumerate();
+        let all = all.flat_map(|(i, offer)| offer.sizes.iter().map(move |&size| (i, offer, size)));
+        let (_, _, i, size) = all
+            .filter(|(_, offer, size)| is_new(&offer.device, *size))
+            .filter_map(|(i, offer, size)| Some((rank(offer, size)?, Reverse(size.rows), i, size)))
+            .min_by_key(|&(rank, rows, _, _)| (rank, rows))?;
+        let device = offers[i].device.clone();
+        let mut tried = std::mem::take(&mut source.tried);
+        tried.push((device.clone(), size));
+        *source = Source {
+            tried,
+            recogniser: Some(Recogniser::new(device, size)),
+            ..Source::default()
+        };
+        Some((i, size))
+    }
+
+    /// Takes a picture of the chosen size, with two bytes per pixel and rows
+    /// that start `stride` bytes apart.
+    pub fn receive(&self, data: &[u8], stride: usize) {
+        if let Some(sight) = self.look(data, stride) {
+            self.put(Ok(Some(sight)));
+        }
+    }
+
+    /// `None` until it is clear what the camera sends.
+    fn look(&self, data: &[u8], stride: usize) -> Option<Sight> {
+        let source = &mut *lock(&self.shared.source);
+        if source.model.is_none() {
+            match source.recogniser.as_mut()?.look(data, stride) {
+                Answer::Found(model) => source.model = Some(model),
+                Answer::GivenUp => source.is_wrong = true,
+                Answer::NotYet => {}
+            }
+        }
+        // Someone may have confirmed its temperatures since the last picture.
+        let model = self.cameras.newest(source.model.as_ref()?);
+        let frame = Frame::read(&model, data, stride)?;
+        let warm_up = source.warm_up.follow(&frame);
+        Some(Sight { frame, warm_up })
     }
 
     pub fn is_wanted(&self) -> bool {
-        !self.shared.unwanted.load(Ordering::Relaxed)
+        !self.is_dropped() && !lock(&self.shared.source).is_wrong
+    }
+
+    fn is_dropped(&self) -> bool {
+        self.shared.unwanted.load(Ordering::Relaxed)
     }
 
     fn put(&self, news: Result<Option<Sight>, CameraError>) {
         *lock(&self.shared.latest) = news;
         (self.wake)();
     }
+
+    /// Runs the driver for one camera after another, until one is right.
+    fn run(&self, driver: &Driver) -> Result<(), CameraError> {
+        loop {
+            let result = driver(self);
+            if self.is_dropped() {
+                return Ok(());
+            }
+            let source = lock(&self.shared.source);
+            let last = source.tried.last();
+            match (result, last) {
+                (Ok(()), Some(_)) if source.is_wrong => {}
+                (Err(CameraError::NotFound), Some((device, _))) if source.is_wrong => {
+                    return Err(CameraError::Unreadable(device.clone()));
+                }
+                (result, _) => return result,
+            }
+        }
+    }
+}
+
+/// Whether this might hold temperatures. Ordinary webcams send wide pictures and
+/// also offer large ones.
+fn is_unusual(offer: &Offer, size: Size) -> bool {
+    let is_small = |size: &Size| size.columns <= 400;
+    let is_tall = size.rows > size.columns && size.columns <= 640;
+    let is_possible = size.columns >= 32 && size.rows >= 24;
+    is_possible && (is_tall || offer.sizes.iter().all(is_small))
 }
 
 /// A running camera. Dropping it switches the camera off.
@@ -237,18 +380,23 @@ pub struct Camera {
 
 impl Camera {
     /// `wake` is called whenever there is news.
-    pub fn start(driver: Driver, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn start(
+        driver: Driver,
+        cameras: Arc<Remembered>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
             latest: Mutex::new(Ok(None)),
-            warm_up: Mutex::default(),
+            source: Mutex::default(),
             unwanted: AtomicBool::new(false),
         });
         let feed = Feed {
             shared: shared.clone(),
+            cameras,
             wake: Arc::new(wake),
         };
         std::thread::spawn(move || {
-            if let Err(error) = driver(&feed) {
+            if let Err(error) = feed.run(&driver) {
                 feed.put(Err(error));
             }
         });
@@ -272,16 +420,21 @@ impl Drop for Camera {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
 
-    /// A YUYV picture with padded rows: brightness climbs from left to right,
-    /// and so does the temperature, `step` at a time.
+    use super::*;
+    use crate::model::Scale;
+    use recognise::tests::{Made, kelvin};
+
+    /// A picture with padded rows: brightness climbs from left to right, and so
+    /// does the temperature, `step` at a time.
     fn yuyv(stride: usize, step: u16) -> Vec<u8> {
-        let mut data = vec![0xEE; stride * HEIGHT];
+        let mut data = vec![0xEE; stride * 384];
         for (y, row) in data.chunks_mut(stride).enumerate() {
-            for x in 0..WIDTH {
+            for x in 0..256 {
                 let raw = 19_000 + (x % 2) as u16 * step + y as u16;
-                let pair = if y < ROWS {
+                let pair = if y < 192 {
                     [x as u8, 128]
                 } else {
                     raw.to_le_bytes()
@@ -292,29 +445,54 @@ mod tests {
         data
     }
 
+    fn read(data: &[u8], stride: usize) -> Option<Frame> {
+        Frame::read(&Model::first(), data, stride)
+    }
+
     #[test]
     fn frames_are_read_from_either_half() {
         for stride in [512, 576] {
             let data = yuyv(stride, 10);
-            let frame = Frame::from_yuyv(&data, stride).unwrap();
-            assert_eq!(frame.brightness.len(), COLUMNS * ROWS);
-            assert_eq!(frame.brightness[COLUMNS + 7], 7);
-            assert_eq!(frame.raw[0], 19_000 + ROWS as u16);
-            assert_eq!(frame.raw[COLUMNS * 2 + 1], 19_010 + ROWS as u16 + 2);
-            let reading = frame.temperatures().at(1, 2, Unit::Celsius).unwrap();
+            let frame = read(&data, stride).unwrap();
+            assert_eq!(frame.brightness.len(), 256 * 192);
+            assert_eq!(frame.brightness[256 + 7], 7);
+            assert_eq!(frame.raw[0], 19_192);
+            assert_eq!(frame.raw[256 * 2 + 1], 19_204);
+            let temperatures = frame.temperatures().unwrap();
+            let reading = temperatures.at(1, 2, Unit::Celsius).unwrap();
             assert!((reading.temperature - (19_204.0 / 64.0 - 273.15)).abs() < 0.001);
-            assert_eq!(Frame::from_yuyv(&data[..data.len() - stride], stride), None);
+            assert_eq!(read(&data[..data.len() - stride], stride), None);
         }
-        assert_eq!(Frame::from_yuyv(&[0; 400_000], 256), None);
+        assert_eq!(read(&[0; 400_000], 256), None);
+    }
+
+    #[test]
+    fn numbers_become_a_picture_if_there_is_no_other() {
+        let model = Arc::new(Model {
+            picture_row: None,
+            big_endian: true,
+            scale: None,
+            ..(*Model::first()).clone()
+        });
+        let mut data = yuyv(512, 0);
+        data.as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|pair| pair.reverse());
+        let frame = Frame::read(&model, &data, 512).unwrap();
+        assert!(frame.raw[0] == 19_192 && frame.temperatures().is_none());
+        // One row is warmer than the one above it.
+        let left: Vec<u8> = frame.brightness.iter().step_by(256).copied().collect();
+        assert!(left.is_sorted() && left[0] == 0 && left[191] == 255);
     }
 
     #[test]
     fn black_and_noisy_frames_are_not_pictures() {
-        let frame = |step| Frame::from_yuyv(&yuyv(512, step), 512).unwrap();
+        let frame = |step| read(&yuyv(512, step), 512).unwrap();
         assert!(frame(10).is_picture());
         assert!(!frame(400).is_picture());
         let black = Frame {
-            brightness: vec![0; COLUMNS * ROWS],
+            brightness: vec![0; 256 * 192],
             ..frame(10)
         };
         assert!(!black.is_picture());
@@ -323,7 +501,7 @@ mod tests {
     #[test]
     fn the_warm_up_ends_after_the_third_calibration() {
         let frame = |i: u16| {
-            let mut frame = Frame::from_yuyv(&yuyv(512, 10), 512).unwrap();
+            let mut frame = read(&yuyv(512, 10), 512).unwrap();
             frame.raw[0] = i;
             frame
         };
@@ -348,9 +526,16 @@ mod tests {
         assert_eq!(warm_up.follow(&frame(1000)), 1.0);
     }
 
+    /// Nothing was found out about any camera yet.
+    fn nothing() -> Arc<Remembered> {
+        Arc::new(Remembered::load("/does/not/exist".into()))
+    }
+
+    const WAIT: Duration = Duration::from_secs(20);
+
     #[test]
     fn dropping_the_camera_ends_its_driver() {
-        let (done, is_done) = std::sync::mpsc::channel();
+        let (done, is_done) = channel();
         let driver: Driver = Arc::new(move |feed| {
             while feed.is_wanted() {
                 std::thread::yield_now();
@@ -358,22 +543,126 @@ mod tests {
             done.send(()).unwrap();
             Ok(())
         });
-        let camera = Camera::start(driver, || ());
+        let camera = Camera::start(driver, nothing(), || ());
         assert_eq!(camera.take_latest(), Ok(None));
         drop(camera);
-        is_done
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+        is_done.recv_timeout(WAIT).unwrap();
     }
 
     #[test]
     fn errors_reach_the_window() {
-        let (wake, woken) = std::sync::mpsc::channel();
+        let (wake, woken) = channel();
         let driver: Driver = Arc::new(|_| Err(CameraError::NotFound));
-        let camera = Camera::start(driver, move || wake.send(()).unwrap());
-        woken
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+        let camera = Camera::start(driver, nothing(), move || wake.send(()).unwrap());
+        woken.recv_timeout(WAIT).unwrap();
         assert_eq!(camera.take_latest(), Err(CameraError::NotFound));
+    }
+
+    fn feed(cameras: Arc<Remembered>) -> Feed {
+        Feed {
+            shared: Arc::new(Shared {
+                latest: Mutex::new(Ok(None)),
+                source: Mutex::default(),
+                unwanted: AtomicBool::new(false),
+            }),
+            cameras,
+            wake: Arc::new(|| ()),
+        }
+    }
+
+    fn offer(device: &str, sizes: &[(usize, usize)]) -> Offer {
+        let sizes = sizes
+            .iter()
+            .map(|&(columns, rows)| Size::new(columns, rows));
+        Offer {
+            device: device.into(),
+            sizes: sizes.collect(),
+        }
+    }
+
+    #[test]
+    fn likely_cameras_are_tried_first_and_webcams_never() {
+        let folder = std::env::temp_dir().join(format!("thermal-choose-{}", std::process::id()));
+        let cameras = Remembered::load(folder.clone());
+        let known = Model {
+            device: Some("Known".into()),
+            sends: Size::new(160, 240),
+            size: Size::new(160, 120),
+            temperature_row: 120,
+            scale: Some(Scale::kelvin(10.0)),
+            ..(*Model::first()).clone()
+        };
+        assert!(known.is_sound());
+        cameras.remember(Arc::new(known)).unwrap();
+        let feed = feed(Arc::new(cameras));
+        let offers = [
+            offer("Webcam", &[(1280, 720), (640, 480), (320, 240), (160, 120)]),
+            offer("Phone", &[(1080, 1920), (720, 1280)]),
+            offer("New", &[(384, 288), (384, 584)]),
+            offer("USB Camera", &[(256, 192), (256, 384)]),
+            offer("Known", &[(160, 240)]),
+        ];
+        let mut chosen = Vec::new();
+        while let Some((i, size)) = feed.choose(&offers) {
+            chosen.push((offers[i].device.as_str(), size.columns, size.rows));
+        }
+        let expected = [
+            ("Known", 160, 240),
+            ("USB Camera", 256, 384),
+            ("New", 384, 584),
+        ];
+        assert_eq!(chosen[..3], expected);
+        // What is left are the same cameras' pictures without extra rows.
+        let mut rest = chosen[3..].to_vec();
+        rest.sort();
+        assert_eq!(rest, [("New", 384, 288), ("USB Camera", 256, 192)]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Two cameras are plugged in. The first is not thermal after all.
+    #[test]
+    fn the_next_camera_is_tried_if_one_is_not_thermal() {
+        let (zero, steps) = kelvin(10.0);
+        let made = Made {
+            sends: Size::new(160, 240),
+            size: Size::new(160, 120),
+            picture: Some(0),
+            temperatures: 120,
+            big_endian: false,
+            zero,
+            steps,
+        };
+        for has_other in [true, false] {
+            let driver: Driver = Arc::new(move |feed| {
+                let mut offers = vec![offer("Tall webcam", &[(48, 64)])];
+                if has_other {
+                    offers.push(offer("Other", &[(160, 240)]));
+                }
+                let (i, size) = feed.choose(&offers).ok_or(CameraError::NotFound)?;
+                let mut count = 0;
+                while feed.is_wanted() {
+                    match i {
+                        0 => feed.receive(&vec![128; size.pixels() * 2], size.columns * 2),
+                        _ => feed.receive(&made.frame(count), size.columns * 2),
+                    }
+                    count += 1;
+                }
+                Ok(())
+            });
+            let (wake, woken) = channel();
+            let camera = Camera::start(driver, nothing(), move || {
+                let _ = wake.send(());
+            });
+            woken.recv_timeout(WAIT).unwrap();
+            let news = camera.take_latest();
+            if !has_other {
+                let error = CameraError::Unreadable("Tall webcam".into());
+                assert_eq!(news, Err(error));
+                continue;
+            }
+            let model = news.unwrap().unwrap().frame.model;
+            assert_eq!((model.name.as_str(), model.confirmed), ("Other", false));
+            assert_eq!(model.scale, Some(Scale::kelvin(10.0)));
+        }
     }
 }

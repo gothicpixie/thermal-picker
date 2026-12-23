@@ -48,7 +48,7 @@ fn readings(photo: &OpenPhoto, unit: Unit) -> String {
     let titles = |titles: &[&str]| titles.iter().map(|t| t.to_string()).collect::<Vec<_>>();
 
     line(&["Photo".into(), photo.name.clone()]);
-    for note in photo.notes() {
+    for note in photo.notes(unit) {
         line(&["Note".into(), note]);
     }
     if !photo.spots.is_empty() {

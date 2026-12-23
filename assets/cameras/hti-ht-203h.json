@@ -1,0 +1,10 @@
+{
+  "name": "HTi HT-203H",
+  "sends": { "columns": 256, "rows": 384 },
+  "size": { "columns": 256, "rows": 192 },
+  "picture_row": 0,
+  "temperature_row": 192,
+  "big_endian": false,
+  "scale": { "steps_per_degree": 64.0, "celsius_at_zero": -273.15 },
+  "confirmed": true
+}

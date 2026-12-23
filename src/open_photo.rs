@@ -1,5 +1,6 @@
 //! An open photo: its spots and boxes, and what can be read from them.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,16 +10,19 @@ use eframe::egui::{
 };
 use image::RgbImage;
 
-use crate::camera;
+use crate::camera_photo::Measured;
 use crate::canvas;
-use crate::photo::{COLUMNS, HEIGHT, Photo, ROWS, WIDTH};
-use crate::temperatures::{Gradient, Limit, Pixel, Reading, Selection, Temperatures, Unit};
+use crate::grey_photo::GreyPhoto;
+use crate::known::Known;
+use crate::model::Remembered;
+use crate::numbers::Numbers;
+use crate::photo::{HEIGHT, Photo, SIZE, WIDTH};
+use crate::temperatures::{Gradient, Limit, Pixel, Reading, Selection, Size, Temperatures, Unit};
 use crate::theme;
 use crate::thermal::{End, ThermalPhoto, Trust};
 use crate::view::{self, View};
 use crate::work::{self, NamedBox, Printed, Spot, Work};
 
-pub const MEASURED: &str = "The camera measured the temperature of every pixel.";
 const ESTIMATED: &str = "Temperatures are estimated from the photo's brightness.";
 
 /// On a photo narrower than this, tags say less.
@@ -34,8 +38,10 @@ pub struct OpenPhoto {
     pub id: String,
     texture: egui::TextureHandle,
     picture: Arc<ColorImage>,
+    /// In pixels that can be picked, which are larger than those of the picture.
+    pub size: Size,
     pub source: Source,
-    /// `None` while the printed numbers make no sense.
+    /// `None` while nobody knows how warm anything is.
     temperatures: Option<Temperatures>,
     pub spots: Vec<Spot>,
     /// Numbers of the selected spots, the last one clicked at the end.
@@ -58,8 +64,8 @@ pub enum Source {
         printed: Printed,
         trust: Option<Trust>,
     },
-    /// From the camera itself.
-    Measured,
+    /// From a camera, or from someone who knows how warm things in it are.
+    Numbers(Box<Numbers>),
 }
 
 #[derive(Clone, Copy)]
@@ -100,25 +106,61 @@ impl OpenPhoto {
             printed,
             trust: None,
         };
-        Self::new(ctx, name, photo.pixels().as_flattened(), source)
+        let picture = ColorImage::from_rgb([WIDTH, HEIGHT], photo.pixels().as_flattened());
+        let id = work::name_for(photo.pixels().as_flattened());
+        Self::new(ctx, name, id, picture, SIZE, source)
     }
 
     /// A photo taken with this app.
-    pub fn from_camera(ctx: &egui::Context, name: String, picture: &RgbImage, raw: &[u16]) -> Self {
-        let mut photo = Self::new(ctx, name, picture.as_raw(), Source::Measured);
-        photo.temperatures = Some(camera::measured(raw));
-        photo
+    pub fn from_camera(
+        ctx: &egui::Context,
+        name: String,
+        picture: &RgbImage,
+        measured: Measured,
+        cameras: &Remembered,
+    ) -> Self {
+        let size = measured.model.size;
+        let numbers = Numbers::from_camera(measured, cameras);
+        Self::with_numbers(ctx, name, picture, size, numbers)
     }
 
-    fn new(ctx: &egui::Context, name: String, pixels: &[u8], source: Source) -> Self {
-        let picture = Arc::new(ColorImage::from_rgb([WIDTH, HEIGHT], pixels));
+    /// A white hot or black hot photo from anywhere else.
+    pub fn from_elsewhere(ctx: &egui::Context, name: String, photo: &GreyPhoto) -> Self {
+        let numbers = Numbers::from_photo(photo);
+        Self::with_numbers(ctx, name, &photo.picture, photo.size, numbers)
+    }
+
+    fn with_numbers(
+        ctx: &egui::Context,
+        name: String,
+        picture: &RgbImage,
+        size: Size,
+        numbers: Numbers,
+    ) -> Self {
+        let sides = [picture.width() as usize, picture.height() as usize];
+        let shown = ColorImage::from_rgb(sides, picture.as_raw());
+        let id = work::name_for(picture.as_raw());
+        let source = Source::Numbers(Box::new(numbers));
+        Self::new(ctx, name, id, shown, size, source)
+    }
+
+    fn new(
+        ctx: &egui::Context,
+        name: String,
+        id: String,
+        picture: ColorImage,
+        size: Size,
+        source: Source,
+    ) -> Self {
+        let picture = Arc::new(picture);
         let show = egui::TextureOptions::LINEAR;
         Self {
             name,
             path: None,
-            id: work::name_for(pixels),
+            id,
             texture: ctx.load_texture("photo", picture.clone(), show),
             picture,
+            size,
             source,
             temperatures: None,
             spots: Vec::new(),
@@ -142,14 +184,18 @@ impl OpenPhoto {
             printed,
             spots: self.spots.clone(),
             boxes: self.boxes.clone(),
+            known: match &self.source {
+                Source::Numbers(numbers) => numbers.known().to_vec(),
+                Source::Estimated { .. } => Vec::new(),
+            },
         }
     }
 
     pub fn restore(&mut self, work: Work) {
-        if let (Source::Estimated { printed, .. }, Some(corrected)) =
-            (&mut self.source, work.printed)
-        {
-            *printed = corrected;
+        match (&mut self.source, work.printed) {
+            (Source::Estimated { printed, .. }, Some(corrected)) => *printed = corrected,
+            (Source::Numbers(numbers), _) => numbers.restore(work.known),
+            _ => {}
         }
         self.spots = work.spots;
         self.boxes = work.boxes;
@@ -164,20 +210,25 @@ impl OpenPhoto {
     pub fn usual_unit(&self) -> Option<Unit> {
         match &self.source {
             Source::Estimated { printed, .. } => Some(printed.unit),
-            Source::Measured => None,
+            Source::Numbers(_) => None,
         }
     }
 
-    /// Call after any of the printed numbers may have changed.
+    /// Call after anything that was typed may have changed.
     pub fn update_temperatures(&mut self) {
-        let Source::Estimated {
-            photo,
-            printed,
-            trust,
-            ..
-        } = &mut self.source
-        else {
-            return;
+        let (photo, printed, trust) = match &mut self.source {
+            Source::Estimated {
+                photo,
+                printed,
+                trust,
+                ..
+            } => (photo, printed, trust),
+            Source::Numbers(numbers) => {
+                if numbers.take_change() {
+                    self.temperatures = numbers.temperatures();
+                }
+                return;
+            }
         };
         let numbers = number(&printed.coldest).zip(number(&printed.hottest));
         let found = numbers.and_then(|(coldest, hottest)| {
@@ -185,6 +236,14 @@ impl OpenPhoto {
             photo.temperatures(printed.unit, coldest, hottest, centre)
         });
         (self.temperatures, *trust) = found.unzip();
+    }
+
+    /// Passes on what was found out about the camera that took this photo.
+    pub fn teach(&mut self, cameras: &Remembered) -> io::Result<()> {
+        match &mut self.source {
+            Source::Numbers(numbers) => numbers.teach(cameras),
+            Source::Estimated { .. } => Ok(()),
+        }
     }
 
     pub fn temperatures(&self) -> Option<&Temperatures> {
@@ -205,8 +264,11 @@ impl OpenPhoto {
             )
         });
         if let Some(spot) = self.spots.iter_mut().find(|s| s.number == number) {
-            spot.column = spot.column.saturating_add_signed(dx).min(COLUMNS - 1);
-            spot.row = spot.row.saturating_add_signed(dy).min(ROWS - 1);
+            let last = |count: usize| count - 1;
+            spot.column = spot.column.saturating_add_signed(dx);
+            spot.column = spot.column.min(last(self.size.columns));
+            spot.row = spot.row.saturating_add_signed(dy);
+            spot.row = spot.row.min(last(self.size.rows));
         }
         if remove {
             self.remove_spot(number);
@@ -369,9 +431,10 @@ impl OpenPhoto {
             return;
         }
         let to = view.cell_at(at);
+        let size = self.size;
         let moved = |original: Selection, from: (usize, usize)| {
             let by = |to: usize, from: usize| to as isize - from as isize;
-            original.moved(by(to.0, from.0), by(to.1, from.1))
+            original.moved(by(to.0, from.0), by(to.1, from.1), size)
         };
         let (id, area) = match drag {
             Drag::Draw { from, .. } if from == to => return,
@@ -401,20 +464,34 @@ impl OpenPhoto {
         for &shown in &self.boxes {
             tags.extend(self.draw_box(painter, view, shown, unit));
         }
+        for known in self.known() {
+            let at = view.cell_area(known.column, known.row).center();
+            view::draw_point(painter, at, theme::KNOWN);
+        }
         self.draw_spots(painter, view, unit, tags);
     }
 
-    /// The photo with everything drawn on it, twice its own size.
+    fn known(&self) -> &[Known] {
+        match &self.source {
+            Source::Numbers(numbers) => numbers.known(),
+            Source::Estimated { .. } => &[],
+        }
+    }
+
+    /// The photo with everything drawn on it, large enough to print.
     pub fn marked_up(&self, unit: Unit) -> RgbImage {
         // As large as in a big window, so that tags have their usual size.
-        let size = vec2(960.0, 720.0);
-        canvas::draw(size, 2.0 * WIDTH as f32 / size.x, |ui| {
+        const LONGEST: f32 = 960.0;
+        const PIXELS: f32 = 2560.0;
+        let room = Rect::from_min_size(Pos2::ZERO, vec2(LONGEST, LONGEST));
+        let size = view::fit(room, self.size).size();
+        canvas::draw(size, PIXELS / LONGEST, |ui| {
             let area = Rect::from_min_size(Pos2::ZERO, size);
             let options = egui::TextureOptions::LINEAR;
             let texture = ui.load_texture("photo", self.picture.clone(), options);
             let painter = ui.painter_at(area);
             view::draw_photo(&painter, area, texture.id(), 0.0);
-            self.draw_marks(&painter, View::new(area, false), unit);
+            self.draw_marks(&painter, View::new(area, self.size, false), unit);
         })
     }
 
@@ -500,13 +577,14 @@ impl OpenPhoto {
         if hints {
             room.max.y -= HINTS;
         }
-        let area = view::fit(room);
+        let area = view::fit(room, self.size);
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "Photo"));
         let painter = ui.painter_at(area);
         view::draw_photo(&painter, area, self.texture.id(), 8.0);
 
-        let view = View::new(area, self.by_finger || ui.input(|i| i.any_touches()));
+        let by_finger = self.by_finger || ui.input(|i| i.any_touches());
+        let view = View::new(area, self.size, by_finger);
         let is_slow_click = self.follow_press(&response, view);
         self.handle_drag(&response, view);
         if (response.clicked() || is_slow_click)
@@ -576,7 +654,7 @@ impl OpenPhoto {
             left
         };
         let area = Rect::from_min_size(corner, vec2(SIDE, SIDE));
-        let whole = vec2(COLUMNS as f32, ROWS as f32);
+        let whole = vec2(self.size.columns as f32, self.size.rows as f32);
         let middle = Pos2::new(column as f32 + 0.5, row as f32 + 0.5);
         let shown = Rect::from_center_size(middle, vec2(PIXELS, PIXELS));
         let part = Rect::from_min_max(
@@ -650,9 +728,9 @@ impl OpenPhoto {
     }
 
     /// Where the temperatures come from and how far they can be trusted.
-    pub fn notes(&self) -> Vec<String> {
+    pub fn notes(&self, unit: Unit) -> Vec<String> {
         match &self.source {
-            Source::Measured => vec![MEASURED.into()],
+            Source::Numbers(numbers) => vec![numbers.check(unit)],
             Source::Estimated { .. } => {
                 let (Ok(check) | Err(check)) = self.check();
                 vec![ESTIMATED.into(), check]
@@ -660,7 +738,7 @@ impl OpenPhoto {
         }
     }
 
-    /// Tells how far the readings can be trusted.
+    /// Tells how far readings can be trusted that come from printed numbers.
     pub fn check(&self) -> Result<String, String> {
         let Source::Estimated {
             photo,
@@ -669,7 +747,7 @@ impl OpenPhoto {
             ..
         } = &self.source
         else {
-            return Ok(MEASURED.into());
+            return Ok(String::new());
         };
         let unit = text.unit;
         for (name, text) in [("hottest", &text.hottest), ("coldest", &text.coldest)] {
@@ -732,7 +810,7 @@ pub fn adds_to_selection(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.modifiers.shift || i.modifiers.command)
 }
 
-fn number(text: &str) -> Option<f32> {
+pub fn number(text: &str) -> Option<f32> {
     let value: f32 = text.trim().replace(',', ".").parse().ok()?;
     value.is_finite().then_some(value)
 }

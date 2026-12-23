@@ -9,7 +9,7 @@
 
 use crate::label::{self, Area};
 use crate::marks::{self, Kind, Mark};
-use crate::photo::{CELL, COLUMNS, HEIGHT, Photo, PhotoError, ROWS, WIDTH, colourfulness};
+use crate::photo::{CELL, COLUMNS, HEIGHT, Photo, PhotoError, ROWS, SIZE, WIDTH, colourfulness};
 use crate::temperatures::{Limit, Reading, Temperatures, Unit};
 
 /// A marked pixel, with the temperature printed next to it if it was readable.
@@ -137,7 +137,7 @@ impl ThermalPhoto {
             print(anchor, temperature);
         }
         let marked = vec![print(self.coldest, coldest), print(self.hottest, hottest)];
-        Some((Temperatures::new(unit, readings, marked), trust))
+        Some((Temperatures::new(SIZE, unit, readings, marked), trust))
     }
 
     fn choose_line(

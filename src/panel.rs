@@ -8,22 +8,34 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icons;
 
-use crate::open_photo::{MEASURED, OpenPhoto, Source, adds_to_selection, at_least, show};
-use crate::photo::{COLUMNS, ROWS};
+use crate::known::Known;
+use crate::numbers::Numbers;
+use crate::open_photo::{OpenPhoto, Source, adds_to_selection, at_least, number, show};
 use crate::temperatures::{Reading, Selection, Summary, Unit};
 use crate::theme;
-use crate::widgets::{self, Tone};
+use crate::widgets::{self, Look, Tone};
 use crate::work::Spot;
 
 impl OpenPhoto {
     pub fn panel(&mut self, ui: &mut Ui, unit: Unit) {
         ui.spacing_mut().item_spacing.y = 10.0;
+        // It comes first while the readings depend on it.
+        let (needs_help, is_certain) = match &self.source {
+            Source::Numbers(n) => (!n.is_settled() || !n.known().is_empty(), n.are_certain()),
+            Source::Estimated { .. } => (false, true),
+        };
+        if needs_help {
+            self.known_card(ui, unit);
+        }
         self.spots_card(ui, unit);
         self.compare_card(ui, unit);
         self.boxes_card(ui, unit);
         match &self.source {
             Source::Estimated { .. } => self.printed_card(ui),
-            Source::Measured => self.whole_photo_card(ui, unit),
+            Source::Numbers(_) => self.whole_photo_card(ui, unit),
+        }
+        if !needs_help && !is_certain {
+            self.known_card(ui, unit);
         }
     }
 
@@ -184,28 +196,76 @@ impl OpenPhoto {
         }
     }
 
+    /// Nothing without temperatures.
     fn whole_photo_card(&self, ui: &mut Ui, unit: Unit) {
+        let everything = Selection::everything(self.size);
+        let found = self.temperatures();
+        let Some(found) = found.and_then(|t| t.summary(everything, unit)) else {
+            return;
+        };
         widgets::card(
             ui,
             "Whole photo",
             |_| {},
             |ui| {
-                let everything = Selection::between((0, 0), (COLUMNS - 1, ROWS - 1));
-                let found = self
-                    .temperatures()
-                    .and_then(|t| t.summary(everything, unit));
-                if let Some(found) = found {
-                    let values = [
-                        ("Highest", theme::HOT, show(found.highest.reading, unit)),
-                        ("Lowest", theme::COLD, show(found.lowest.reading, unit)),
-                        ("Average", theme::SOFT, show(found.average, unit)),
-                    ];
-                    widgets::values(ui, &values);
+                let values = [
+                    ("Highest", theme::HOT, show(found.highest.reading, unit)),
+                    ("Lowest", theme::COLD, show(found.lowest.reading, unit)),
+                    ("Average", theme::SOFT, show(found.average, unit)),
+                ];
+                widgets::values(ui, &values);
+                if let Source::Numbers(numbers) = &self.source
+                    && numbers.are_certain()
+                {
+                    ui.add_space(6.0);
+                    widgets::banner(ui, Tone::Good, &numbers.check(unit));
                 }
-                ui.add_space(6.0);
-                widgets::banner(ui, Tone::Good, MEASURED);
             },
         );
+    }
+
+    /// Where someone says how warm things really are, for a camera or photo that
+    /// does not.
+    fn known_card(&mut self, ui: &mut Ui, unit: Unit) {
+        let last = self.selected.last();
+        let spot = self.spots.iter().find(|spot| Some(&spot.number) == last);
+        let (spot, by_finger) = (spot.copied(), self.by_finger);
+        let Source::Numbers(numbers) = &mut self.source else {
+            return;
+        };
+        let mut forget = false;
+        let is_remembered = numbers.is_remembered();
+        let corner = |ui: &mut Ui| {
+            forget = is_remembered && quiet_button(ui, "Forget", "Forget this camera");
+        };
+        widgets::card(ui, "Known temperatures", corner, |ui| {
+            let tone = if numbers.is_settled() {
+                Tone::Good
+            } else {
+                Tone::Warning
+            };
+            let mut text = numbers.check(unit);
+            if let Some(advice) = numbers.advice(unit) {
+                text = format!("{text} {advice}");
+            }
+            widgets::banner(ui, tone, &text);
+            let mut removed = None;
+            for (i, known) in numbers.known().iter().enumerate() {
+                if known_row(ui, known, numbers.reading_of(known, unit), unit) {
+                    removed = Some(i);
+                }
+            }
+            if let Some(i) = removed {
+                numbers.remove(i);
+            }
+            if let Some(spot) = spot {
+                ui.add_space(4.0);
+                known_field(ui, numbers, spot, unit, by_finger);
+            }
+        });
+        if forget {
+            numbers.forget();
+        }
     }
 
     fn printed_card(&mut self, ui: &mut Ui) {
@@ -250,6 +310,70 @@ impl OpenPhoto {
             }
         });
     }
+}
+
+/// Returns whether it is to be removed. `reads` is what the photo says there.
+fn known_row(ui: &mut Ui, known: &Known, reads: Option<f32>, unit: Unit) -> bool {
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (area, _) = ui.allocate_exact_size(vec2(8.0, 24.0), Sense::hover());
+        ui.painter().circle_filled(area.center(), 4.0, theme::KNOWN);
+        let typed = known.unit.convert(known.temperature, unit);
+        let typed = show(Reading::exactly(typed), unit);
+        let text = RichText::new(&typed).font(theme::bold(14.0));
+        ui.label(text.color(theme::TEXT));
+        if let Some(reads) = reads {
+            let text = format!("reads {}", show(Reading::exactly(reads), unit));
+            ui.label(RichText::new(text).small().color(theme::FAINT));
+        }
+        let right = egui::Layout::right_to_left(Align::Center);
+        let name = format!("Remove known {typed}");
+        ui.with_layout(right, |ui| widgets::remove_button(ui, &name))
+            .inner
+    });
+    row.inner
+}
+
+/// Takes the real temperature of the selected spot.
+fn known_field(ui: &mut Ui, numbers: &mut Numbers, spot: Spot, unit: Unit, by_finger: bool) {
+    let name = format!("Real temperature of spot {}", spot.number);
+    if numbers.number_at(spot.column, spot.row).is_none() {
+        let text = format!(
+            "Spot {} cannot be used here: it is covered, or pure white or black.",
+            spot.number
+        );
+        ui.label(RichText::new(text).small());
+        return;
+    }
+    let label = ui.label(RichText::new(name).small().color(theme::SOFT));
+    // As high as the button, so that both are in the middle of it.
+    ui.spacing_mut().interact_size.y = 32.0;
+    ui.horizontal(|ui| {
+        let edit = egui::TextEdit::singleline(&mut numbers.typed)
+            .id(egui::Id::new("known"))
+            .font(theme::bold(14.0))
+            .hint_text(RichText::new(unit.symbol()).font(theme::body(13.0)))
+            .margin(vec2(9.0, 6.0))
+            .desired_width(110.0);
+        let edit = ui.add(edit).labelled_by(label.id);
+        keep_in_sight(ui, &edit);
+        if by_finger && edit.gained_focus() {
+            select_all(ui, &edit, &numbers.typed);
+        }
+        // Nothing these cameras can see is colder or hotter.
+        let is_possible = |t: &f32| (-100.0..3000.0).contains(&unit.convert(*t, Unit::Celsius));
+        let typed = number(&numbers.typed).filter(is_possible);
+        let button = widgets::button(ui, icons::CHECK, "Use", Look::Normal, typed.is_some());
+        let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let (Some(temperature), true) = (typed, button.clicked() || entered) {
+            numbers.add(Known {
+                column: spot.column,
+                row: spot.row,
+                temperature,
+                unit,
+            });
+        }
+    });
 }
 
 /// Scrolls to a field that is typed in, also when a phone's keyboard comes up.

@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::photo::{COLUMNS, ROWS};
-use crate::temperatures::{Selection, Unit};
+use crate::known::Known;
+use crate::temperatures::{Selection, Size, Unit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
@@ -53,6 +53,9 @@ pub struct Work {
     pub printed: Option<Printed>,
     pub spots: Vec<Spot>,
     pub boxes: Vec<NamedBox>,
+    /// Version 0.5.0 did not have these.
+    #[serde(default)]
+    pub known: Vec<Known>,
 }
 
 pub struct Store {
@@ -68,18 +71,15 @@ impl Store {
         self.folder.join(format!("{photo}.json"))
     }
 
-    /// Nothing if there is no file for this photo, or it is damaged.
-    pub fn load(&self, photo: &str) -> Work {
+    /// Nothing if there is no file for this photo, or it is damaged. `size` is
+    /// the photo's.
+    pub fn load(&self, photo: &str, size: Size) -> Work {
         let text = fs::read(self.file(photo)).unwrap_or_default();
         let mut work: Work = serde_json::from_slice(&text).unwrap_or_default();
-        work.spots
-            .retain(|spot| spot.column < COLUMNS && spot.row < ROWS);
-        work.boxes.retain(|NamedBox { area, .. }| {
-            area.left <= area.right
-                && area.right < COLUMNS
-                && area.top <= area.bottom
-                && area.bottom < ROWS
-        });
+        let is_inside = |column, row| column < size.columns && row < size.rows;
+        work.spots.retain(|spot| is_inside(spot.column, spot.row));
+        work.known.retain(|k| is_inside(k.column, k.row));
+        work.boxes.retain(|shown| shown.area.is_inside(size));
         work
     }
 
@@ -109,11 +109,13 @@ pub fn name_for(pixels: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    const SIZE: Size = Size::new(256, 192);
+
     #[test]
     fn work_is_kept_until_it_is_all_removed() {
         let folder = std::env::temp_dir().join(format!("thermal-work-{}", std::process::id()));
         let store = Store::new(folder.clone());
-        assert_eq!(store.load("a"), Work::default());
+        assert_eq!(store.load("a", SIZE), Work::default());
         store.save("a", &Work::default()).unwrap(); // Nothing to remove yet.
         assert!(!folder.exists());
 
@@ -128,10 +130,16 @@ mod tests {
                 id: 27,
                 area: Selection::between((9, 8), (2, 1)),
             }],
+            known: vec![Known {
+                column: 255,
+                row: 3,
+                temperature: 98.6,
+                unit: Unit::Fahrenheit,
+            }],
         };
         store.save("a", &work).unwrap();
-        assert_eq!(store.load("a"), work);
-        assert_eq!(store.load("b"), Work::default());
+        assert_eq!(store.load("a", SIZE), work);
+        assert_eq!(store.load("b", SIZE), Work::default());
         assert_eq!(work.boxes[0].name(), "B2");
 
         // Places outside the photo would crash the app.
@@ -141,13 +149,21 @@ mod tests {
             text.replace("255", "256").replace("9", "900"),
         )
         .unwrap();
-        assert_eq!(store.load("c"), Work::default());
+        assert_eq!(store.load("c", SIZE), Work::default());
         fs::write(folder.join("d.json"), "{").unwrap();
-        assert_eq!(store.load("d"), Work::default());
+        assert_eq!(store.load("d", SIZE), Work::default());
 
         store.save("a", &Work::default()).unwrap();
         assert!(!folder.join("a.json").exists());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn work_from_version_0_5_still_loads() {
+        let text = r#"{ "printed": null, "boxes": [],
+            "spots": [{ "number": 1, "column": 2, "row": 3 }] }"#;
+        let work: Work = serde_json::from_str(text).unwrap();
+        assert!(work.spots.len() == 1 && work.known.is_empty());
     }
 
     #[test]

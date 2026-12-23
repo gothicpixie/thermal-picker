@@ -2,7 +2,22 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::photo::{COLUMNS, ROWS};
+/// How many pixels a picture has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub columns: usize,
+    pub rows: usize,
+}
+
+impl Size {
+    pub const fn new(columns: usize, rows: usize) -> Self {
+        Self { columns, rows }
+    }
+
+    pub fn pixels(self) -> usize {
+        self.columns * self.rows
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unit {
@@ -71,10 +86,23 @@ impl Selection {
         }
     }
 
-    /// Moved by this many pixels, stopping at the photo's edges.
-    pub fn moved(self, dx: isize, dy: isize) -> Self {
-        let dx = dx.clamp(-(self.left as isize), (COLUMNS - 1 - self.right) as isize);
-        let dy = dy.clamp(-(self.top as isize), (ROWS - 1 - self.bottom) as isize);
+    pub fn everything(size: Size) -> Self {
+        Self::between((0, 0), (size.columns - 1, size.rows - 1))
+    }
+
+    /// Whether a photo of this size has all of it.
+    pub fn is_inside(self, size: Size) -> bool {
+        self.left <= self.right
+            && self.right < size.columns
+            && self.top <= self.bottom
+            && self.bottom < size.rows
+    }
+
+    /// Moved by this many pixels, stopping at the edges of a photo of this size.
+    pub fn moved(self, dx: isize, dy: isize, size: Size) -> Self {
+        let room = |last: usize, count: usize| (count - 1 - last) as isize;
+        let dx = dx.clamp(-(self.left as isize), room(self.right, size.columns));
+        let dy = dy.clamp(-(self.top as isize), room(self.bottom, size.rows));
         Self {
             left: self.left.strict_add_signed(dx),
             top: self.top.strict_add_signed(dy),
@@ -129,6 +157,7 @@ impl Gradient {
 
 #[derive(Clone, Debug)]
 pub struct Temperatures {
+    size: Size,
     unit: Unit,
     /// Row by row. `None` where a mark or label covers the picture.
     readings: Vec<Option<Reading>>,
@@ -137,9 +166,15 @@ pub struct Temperatures {
 }
 
 impl Temperatures {
-    pub fn new(unit: Unit, readings: Vec<Option<Reading>>, marked: Vec<(usize, usize)>) -> Self {
-        assert_eq!(readings.len(), COLUMNS * ROWS);
+    pub fn new(
+        size: Size,
+        unit: Unit,
+        readings: Vec<Option<Reading>>,
+        marked: Vec<(usize, usize)>,
+    ) -> Self {
+        assert_eq!(readings.len(), size.pixels());
         Self {
+            size,
             unit,
             readings,
             marked,
@@ -148,7 +183,7 @@ impl Temperatures {
 
     /// `None` where a mark or label covers the picture.
     pub fn at(&self, column: usize, row: usize, unit: Unit) -> Option<Reading> {
-        let reading = self.readings[row * COLUMNS + column]?;
+        let reading = self.readings[row * self.size.columns + column]?;
         let temperature = self.unit.convert(reading.temperature, unit);
         Some(Reading {
             temperature,
@@ -235,10 +270,14 @@ mod tests {
     use proptest::prelude::*;
 
     const CELSIUS: Unit = Unit::Celsius;
+    /// Not the size of the camera the app was first made for.
+    const COLUMNS: usize = 160;
+    const ROWS: usize = 120;
+    const SIZE: Size = Size::new(COLUMNS, ROWS);
 
     fn grid(readings: impl Fn(usize) -> Option<Reading>) -> Temperatures {
-        let readings = (0..COLUMNS * ROWS).map(readings).collect();
-        Temperatures::new(Unit::Celsius, readings, Vec::new())
+        let readings = (0..SIZE.pixels()).map(readings).collect();
+        Temperatures::new(SIZE, Unit::Celsius, readings, Vec::new())
     }
 
     proptest! {
@@ -249,8 +288,8 @@ mod tests {
             dx in -400isize..400, dy in -400isize..400,
         ) {
             let before = Selection::between(a, b);
-            let after = before.moved(dx, dy);
-            prop_assert!(after.right < COLUMNS && after.bottom < ROWS);
+            let after = before.moved(dx, dy, SIZE);
+            prop_assert!(after.is_inside(SIZE));
             prop_assert_eq!(after.right - after.left, before.right - before.left);
             prop_assert_eq!(after.bottom - after.top, before.bottom - before.top);
             prop_assert!(before.contains(a.0, a.1) && before.contains(b.0, b.1));

@@ -2,19 +2,23 @@
 //!
 //!     cargo test --test camera -- --ignored --nocapture
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use thermal_picker::camera::{Camera, Frame, driver};
+use thermal_picker::model::Remembered;
 use thermal_picker::temperatures::{Selection, Unit};
 
 #[test]
 #[ignore = "needs the camera"]
 fn the_camera_sends_temperatures_that_hold_still() {
-    let camera = Camera::start(driver().expect("no driver"), || ());
+    let cameras = Remembered::load("/does/not/exist".into());
+    let camera = Camera::start(driver().expect("no driver"), Arc::new(cameras), || ());
     let start = Instant::now();
     let average = |frame: &Frame| {
-        let everything = Selection::between((0, 0), (255, 191));
-        let found = frame.temperatures().summary(everything, Unit::Fahrenheit);
+        let everything = Selection::everything(frame.model.size);
+        let found = frame.temperatures().unwrap();
+        let found = found.summary(everything, Unit::Fahrenheit);
         found.unwrap().average.temperature
     };
     let mut ready: Option<(Instant, f32)> = None;

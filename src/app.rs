@@ -11,10 +11,12 @@ use image::DynamicImage;
 
 use crate::aim::Aim;
 use crate::camera::{Driver, Frame};
-use crate::camera_photo;
+use crate::camera_photo::{self, Measured};
 use crate::export;
+use crate::grey_photo::GreyPhoto;
+use crate::model::Remembered;
 use crate::open_photo::OpenPhoto;
-use crate::photo::{HEIGHT, Photo, WIDTH};
+use crate::photo::{Photo, PhotoError};
 use crate::system::{self, Chosen};
 use crate::temperatures::Unit;
 use crate::theme;
@@ -30,7 +32,7 @@ pub struct Outside {
     pub camera: Option<Driver>,
     /// For photos taken with the app.
     pub photos: PathBuf,
-    /// For the spots, boxes and corrected numbers of each photo.
+    /// For what was added to each photo, and for the cameras the app got to know.
     pub work: PathBuf,
     pub is_phone: bool,
 }
@@ -50,6 +52,8 @@ impl Outside {
 
 pub struct App {
     camera: Option<Driver>,
+    /// What was found out about cameras that are not built in.
+    cameras: Arc<Remembered>,
     is_phone: bool,
     photos: PathBuf,
     store: Store,
@@ -87,6 +91,7 @@ impl App {
         }
         Self {
             camera: outside.camera,
+            cameras: Arc::new(Remembered::load(outside.work.join("Cameras"))),
             is_phone: outside.is_phone,
             photos: outside.photos,
             store: Store::new(outside.work),
@@ -124,46 +129,54 @@ impl App {
         let picture = reader.map_err(image::ImageError::from);
         match picture.and_then(|reader| reader.decode()) {
             Ok(picture) => {
-                let raw = camera_photo::temperatures(file);
-                self.open_picture(ctx, name, &picture, raw, path);
+                let measured = camera_photo::measured(file);
+                self.open_picture(ctx, name, &picture, measured, path);
             }
             Err(error) => self.problem = Some(format!("{name} could not be opened: {error}")),
         }
     }
 
-    /// `raw` is the temperatures, if the file has them.
+    /// `measured` is what a camera measured, if the file has it.
     fn open_picture(
         &mut self,
         ctx: &egui::Context,
         name: String,
         picture: &DynamicImage,
-        raw: Option<Vec<u16>>,
+        measured: Option<Measured>,
         path: Option<&Path>,
     ) {
-        let is_full_size = (picture.width(), picture.height()) == (WIDTH as u32, HEIGHT as u32);
-        let opened = match raw.filter(|_| is_full_size) {
-            Some(raw) => Ok(OpenPhoto::from_camera(
-                ctx,
-                name.clone(),
-                &picture.to_rgb8(),
-                &raw,
-            )),
-            None => Photo::new(picture).and_then(|photo| {
+        let size = (picture.width(), picture.height());
+        let is_whole = |m: &Measured| camera_photo::picture_size(m.model.size) == size;
+        let opened = if let Some(measured) = measured.filter(is_whole) {
+            let picture = picture.to_rgb8();
+            let (name, cameras) = (name.clone(), &self.cameras);
+            Ok(OpenPhoto::from_camera(
+                ctx, name, &picture, measured, cameras,
+            ))
+        } else {
+            let from_phone = Photo::new(picture).and_then(|photo| {
                 let read = ThermalPhoto::read(&photo)?;
                 Ok(OpenPhoto::from_phone(ctx, name.clone(), &photo, read))
-            }),
+            });
+            from_phone.or_else(|why| {
+                let photo = GreyPhoto::read(picture, why)?;
+                Ok(OpenPhoto::from_elsewhere(ctx, name.clone(), &photo))
+            })
         };
         match opened {
             Ok(mut photo) => {
                 photo.path = path.map(Path::to_owned);
                 self.open(ctx, photo);
             }
-            Err(error) => self.problem = Some(format!("{name}: {error}")),
+            Err(error) => {
+                let error: PhotoError = error;
+                self.problem = Some(format!("{name}: {error}"));
+            }
         }
     }
 
     fn open(&mut self, ctx: &egui::Context, mut photo: OpenPhoto) {
-        self.kept = self.store.load(&photo.id);
+        self.kept = self.store.load(&photo.id, photo.size);
         photo.restore(self.kept.clone());
         photo.by_finger = self.is_phone;
         self.unit = photo.usual_unit().unwrap_or(self.unit);
@@ -219,7 +232,7 @@ impl App {
         self.saved = None;
         match &mut self.aim {
             Some(aim) => aim.show(),
-            None => self.aim = Some(Aim::start(ctx, camera.clone())),
+            None => self.aim = Some(Aim::start(ctx, camera.clone(), self.cameras.clone())),
         }
     }
 
@@ -230,7 +243,12 @@ impl App {
     fn take_photo(&mut self, ctx: &egui::Context, frame: &Frame) {
         let name = chrono::Local::now().format("Thermal %Y-%m-%d at %H.%M.%S.png");
         let (name, picture) = (name.to_string(), camera_photo::picture(frame).to_rgb8());
-        let mut photo = OpenPhoto::from_camera(ctx, name.clone(), &picture, &frame.raw);
+        let measured = Measured {
+            model: frame.model.clone(),
+            raw: frame.raw.clone(),
+        };
+        let cameras = &self.cameras;
+        let mut photo = OpenPhoto::from_camera(ctx, name.clone(), &picture, measured, cameras);
 
         let path = self.photos.join(&name);
         let file = camera_photo::encode(frame).map_err(std::io::Error::other);
@@ -311,6 +329,17 @@ impl App {
                 let name = name(&picture);
                 self.problem = Some(format!("{name} could not be exported: {error}."));
             }
+        }
+    }
+
+    /// Remembers what was found out about a camera.
+    fn learn(&mut self) {
+        let Some(photo) = &mut self.photo else { return };
+        if let Err(error) = photo.teach(&self.cameras) {
+            self.problem = Some(format!(
+                "What you found out about this camera will be gone when you close the app, because \
+                 it could not be saved: {error}"
+            ));
         }
     }
 

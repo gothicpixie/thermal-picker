@@ -1,8 +1,9 @@
 ![A steaming mug, a sleeping cat and a glass of ice water, seen as heat](docs/images/banner.png)
 
-Thermal Picker shows the temperature of any pixel in a photo from an **HTi HT-203H**
-thermal camera. Open photos saved by the camera's phone app, or plug the camera
-into your Mac or Windows 11 PC and take one.
+Thermal Picker shows the temperature of any pixel in a thermal photo. It was made for
+the **HTi HT-203H**: open photos saved by the camera's phone app, or plug the camera
+into your Mac or Windows 11 PC and take one. It can also
+[get to know other cameras](#other-cameras).
 
 **[Download](https://github.com/gothicpixie/thermal-picker/releases/latest)** ·
 [Use it](#use-it) · [Accuracy](#can-i-trust-the-numbers) ·
@@ -76,6 +77,9 @@ on Windows.
   optional, but without it the readings cannot be checked.
 - The original photo, not a crop or a screenshot.
 
+Without the marks, or from another app, a white hot or black hot photo needs [two
+temperatures you know](#photos-from-other-apps).
+
 ## Can I trust the numbers?
 
 **Photos taken with the app** hold what the camera reports. They have not been
@@ -92,9 +96,31 @@ use the app for medical or safety decisions.
 
 ## Other cameras
 
-Only the HTi HT-203H has been tried. Another camera may work if it sends the same
-picture over USB. If you have one, [tell us about
-it](https://github.com/gothicpixie/thermal-picker/issues/new?template=camera.yml).
+The HTi HT-203H is the only real camera this was tried with. For others, the app works
+out by itself how they send their temperatures. That was tested with made-up cameras,
+so please [tell us how yours
+does](https://github.com/gothicpixie/thermal-picker/issues/new?template=camera.yml).
+
+Plug the camera in and choose **Take photo**. If the camera is new to the app, take a
+photo of something whose temperature you know, such as ice water at 32 °F (0 °C). Then
+click it and type that temperature under **Known temperatures**.
+
+- If it agrees with the camera within 7 °F (4 °C), that is all.
+- If not, or if the camera's numbers are not in degrees, add a second spot at least
+  18 °F (10 °C) warmer or colder. The app works out the rest from the two.
+
+The app remembers the camera, so its next photos are right from the start. **Forget**
+starts over.
+
+This only works for cameras that the computer sees as a webcam. FLIR and Seek cameras
+for phones, for example, use a language of their own.
+
+### Photos from other apps
+
+Open a white hot or black hot photo from any other app and type the temperatures of
+two spots under **Known temperatures**. A third one shows how exact the result is. The
+rest is estimated from the brightness, so some apps' photos will be further off than
+others.
 
 ## iPhone and iPad
 
