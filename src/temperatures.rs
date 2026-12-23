@@ -1,8 +1,10 @@
 //! A temperature for every sensor pixel, and what can be asked about them.
 
+use serde::{Deserialize, Serialize};
+
 use crate::photo::{COLUMNS, ROWS};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unit {
     Celsius,
     Fahrenheit,
@@ -50,7 +52,7 @@ impl Reading {
 }
 
 /// A box of sensor pixels. All four sides are included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub left: usize,
     pub top: usize,

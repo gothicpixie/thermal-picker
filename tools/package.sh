@@ -40,6 +40,8 @@ mac)
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Takes photos with the thermal camera plugged into this Mac.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

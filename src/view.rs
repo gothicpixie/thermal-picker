@@ -2,10 +2,10 @@
 
 use eframe::egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke,
-    StrokeKind, Vec2, vec2,
+    StrokeKind, TextureId, Vec2, vec2,
 };
 
-use crate::photo::{COLUMNS, ROWS};
+use crate::photo::{COLUMNS, HEIGHT, ROWS, WIDTH};
 use crate::temperatures::Selection;
 
 pub const LIGHT_GREEN: Color32 = Color32::from_rgb(120, 235, 150);
@@ -66,6 +66,18 @@ impl View {
             .find(|(corner, _)| corner.distance(at) <= REACH)
             .map(|(_, found)| found)
     }
+}
+
+/// The largest place for a photo in this room.
+pub fn fit(room: Rect) -> Rect {
+    let photo = vec2(WIDTH as f32, HEIGHT as f32);
+    let scale = (room.size() / photo).min_elem();
+    Rect::from_center_size(room.center(), photo * scale)
+}
+
+pub fn draw_photo(painter: &Painter, area: Rect, texture: TextureId) {
+    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    painter.image(texture, area, whole, Color32::WHITE);
 }
 
 /// Clockwise from the top left.

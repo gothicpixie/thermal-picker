@@ -1,7 +1,14 @@
+mod aim;
 pub mod app;
+pub mod camera;
+pub mod camera_photo;
+mod canvas;
+mod export;
 mod label;
 mod marks;
+mod open_photo;
 pub mod photo;
 pub mod temperatures;
 pub mod thermal;
 mod view;
+mod work;

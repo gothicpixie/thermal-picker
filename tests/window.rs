@@ -1,21 +1,59 @@
 //! Uses the window the way a person would: drops photos, clicks and types.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{DroppedFile, Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use thermal_picker::app::App;
+use thermal_picker::app::{App, Outside};
+use thermal_picker::camera::{CameraError, Driver, Frame};
 
 fn photo(name: &str) -> PathBuf {
     let path = format!("{}/tests/photos/{name}.jpg", env!("CARGO_MANIFEST_DIR"));
     PathBuf::from(path)
 }
 
+/// An empty folder for the running test.
+fn folder() -> PathBuf {
+    let test = std::thread::current().name().unwrap().replace("::", "-");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
 fn window() -> Harness<'static, App> {
+    window_in(&folder(), Arc::new(|_| Err(CameraError::NotFound)))
+}
+
+fn window_in(folder: &Path, camera: Driver) -> Harness<'static, App> {
+    let outside = Outside {
+        camera,
+        photos: folder.join("photos"),
+        work: folder.join("work"),
+    };
     Harness::builder()
         .with_size(vec2(1240.0, 780.0))
-        .build_eframe(|cc| App::new(&cc.egui_ctx))
+        .build_eframe(|cc| App::new(&cc.egui_ctx, outside))
+}
+
+fn click_button(window: &mut Harness<App>, name: &str) {
+    window.get_by_role_and_label(Role::Button, name).click();
+    window.step();
+    window.step();
+}
+
+/// While the camera is on, the window never stops redrawing.
+fn wait_for(window: &mut Harness<App>, text: &str) {
+    let start = Instant::now();
+    while window.query_by_label_contains(text).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no {text}");
+        std::thread::sleep(Duration::from_millis(2));
+        window.step();
+    }
 }
 
 fn drop_file(window: &mut Harness<App>, path: &Path) {
@@ -66,7 +104,7 @@ fn drag(window: &mut Harness<App>, from: (f32, f32), to: (f32, f32)) {
 #[test]
 fn clicking_a_photo_reads_its_temperature() {
     let mut window = window();
-    window.get_by_label("Drop a thermal photo here, or choose Open photo.");
+    window.get_by_label_contains("Drop a thermal photo here, or choose Open photo.");
     drop_file(&mut window, &photo("room"));
     window.get_by_label_contains("Check passed.");
 
@@ -323,9 +361,7 @@ fn a_spot_too_hot_for_the_photo_is_explained() {
 fn an_unusable_picture_is_explained_and_keeps_the_open_photo() {
     let mut window = window();
     drop_file(&mut window, &photo("room"));
-    let folder = std::env::temp_dir().join(format!("thermal-picker-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let screenshot = folder.join("screenshot.png");
+    let screenshot = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screenshot.png");
     image::RgbImage::new(800, 900).save(&screenshot).unwrap();
     drop_file(&mut window, &screenshot);
     window.get_by_label_contains("screenshot.png: This picture is 800 x 900.");
@@ -333,5 +369,191 @@ fn an_unusable_picture_is_explained_and_keeps_the_open_photo() {
 
     drop_file(&mut window, Path::new("missing.jpg"));
     window.get_by_label_contains("missing.jpg could not be opened");
-    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn spots_boxes_and_corrections_are_there_the_next_time() {
+    let folder = folder();
+    let no_camera: Driver = Arc::new(|_| Err(CameraError::NotFound));
+    let mut window = window_in(&folder, no_camera.clone());
+    drop_file(&mut window, &photo("room"));
+    click_cell(&mut window, 149.0, 53.0);
+    drag(&mut window, (150.0, 20.0), (250.0, 90.0));
+    let centre = window.get_by_role_and_label(Role::TextInput, "Centre");
+    centre.focus();
+    window.run();
+    window.event(Event::Text("1".into()));
+    window.run();
+    let has_everything = |window: &Harness<App>| {
+        window.get_by_label("Spot 1:  79.1 °F");
+        window.get_by_label("101×71");
+        let centre = window.get_by_role_and_label(Role::TextInput, "Centre");
+        centre.value().unwrap().contains('1') && centre.value().unwrap().len() == 5
+    };
+    assert!(has_everything(&window));
+
+    // Another photo starts empty.
+    drop_file(&mut window, &photo("black_hot"));
+    assert!(window.query_by_label_contains("Spot 1:").is_none());
+    drop(window);
+
+    // The same photo under another name, after restarting the app.
+    let renamed = folder.join("renamed.jpg");
+    std::fs::copy(photo("room"), &renamed).unwrap();
+    let mut window = window_in(&folder, no_camera.clone());
+    drop_file(&mut window, &renamed);
+    assert!(has_everything(&window));
+    window.get_by_label("Remove spot 1").click();
+    window.run();
+    drop(window);
+
+    let mut window = window_in(&folder, no_camera);
+    drop_file(&mut window, &photo("room"));
+    window.get_by_label("101×71");
+    assert!(window.query_by_label_contains("Spot 1:").is_none());
+}
+
+/// A camera that sees 20 °C on the left, 0.25 °C more with every pixel to the
+/// right. It counts how often it was switched on, and how often off.
+fn pretend_camera(on: Arc<AtomicUsize>, off: Arc<AtomicUsize>) -> Driver {
+    let frame = |i: u16| {
+        let pixels = || (0..192).flat_map(|_| 0..256u16);
+        let mut frame = Frame {
+            brightness: pixels().map(|x| x as u8).collect(),
+            raw: pixels().map(|x| 18_762 + x * 16).collect(),
+        };
+        frame.raw[0] += i % 8;
+        frame
+    };
+    Arc::new(move |feed| {
+        on.fetch_add(1, Ordering::Relaxed);
+        for _calibration in 0..3 {
+            (0..30).for_each(|i| feed.send(frame(i)));
+            (0..11).for_each(|_| feed.send(frame(29)));
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let mut i = 0;
+        while feed.is_wanted() {
+            feed.send(frame(i));
+            i = i.wrapping_add(1);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        off.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_photo_taken_with_the_camera_keeps_its_temperatures() {
+    let folder = folder();
+    let (on, off) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut window = window_in(&folder, pretend_camera(on.clone(), off.clone()));
+    click_button(&mut window, "Take photo…");
+    wait_for(&mut window, "calibrating");
+    // Not yet: the temperatures are still wrong.
+    window
+        .get_by_role_and_label(Role::Button, "Take photo")
+        .click();
+    window.step();
+    window.get_by_label("Camera");
+    wait_for(&mut window, "Aim the camera, then take the photo.");
+    click_button(&mut window, "Take photo");
+    window.run();
+    window.get_by_label_contains("Saved in ");
+    window.get_by_label("The camera measured the temperature of every pixel.");
+    assert!(window.query_by_label("Printed on the photo").is_none());
+
+    // 18762 / 64 - 273.15 is 20.01 °C. 100 pixels to the right it is 45.01 °C,
+    // or 113.01 °F.
+    click_cell(&mut window, 100.0, 50.0);
+    window.get_by_label("Spot 1:  113.0 °F");
+
+    // The camera is still on, so the next photo needs no new start.
+    click_button(&mut window, "Take photo…");
+    wait_for(&mut window, "Aim the camera, then take the photo.");
+    window.key_press(Key::Escape);
+    window.step();
+    window.run();
+    window.get_by_label("Spot 1:  113.0 °F");
+    assert_eq!(
+        (on.load(Ordering::Relaxed), off.load(Ordering::Relaxed)),
+        (1, 0)
+    );
+    drop(window);
+    let start = Instant::now();
+    while off.load(Ordering::Relaxed) == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5), "still on");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // The file has it all, and so do the spots.
+    let files = std::fs::read_dir(folder.join("photos")).unwrap();
+    let files: Vec<PathBuf> = files.map(|file| file.unwrap().path()).collect();
+    assert_eq!(files.len(), 1);
+    let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
+    drop_file(&mut window, &files[0]);
+    window.get_by_label("Spot 1:  113.0 °F");
+    window.get_by_label("The camera measured the temperature of every pixel.");
+}
+
+#[test]
+fn camera_problems_are_explained() {
+    let mut window = window();
+    drop_file(&mut window, &photo("room"));
+    click_button(&mut window, "Take photo…");
+    wait_for(&mut window, "The thermal camera was not found.");
+    window.get_by_label("Photo"); // Back to the photo.
+
+    let unplugged: Driver = Arc::new(|_| Err(CameraError::Lost));
+    let mut window = window_in(&folder(), unplugged);
+    click_button(&mut window, "Take photo…");
+    wait_for(&mut window, "The camera stopped sending.");
+}
+
+#[test]
+fn an_export_has_the_picture_and_a_table() {
+    let folder = folder();
+    let mut window = window_in(&folder, Arc::new(|_| Err(CameraError::NotFound)));
+    let original = folder.join("room, kitchen.png");
+    image::open(photo("room")).unwrap().save(&original).unwrap();
+    drop_file(&mut window, &original);
+    click_cell(&mut window, 149.0, 53.0);
+    click_cell_with(&mut window, 20.0, 164.0, Modifiers::SHIFT);
+    drag(&mut window, (150.0, 20.0), (250.0, 90.0));
+
+    window.state_mut().export_to(&folder.join("result"));
+    window.run();
+    window.get_by_label("Exported result.png and result.csv");
+    let table = std::fs::read_to_string(folder.join("result.csv")).unwrap();
+    let lines: Vec<&str> = table.split("\r\n").collect();
+    // From truth.json: 79.085 and 81.489 °F, 170.2 pixels apart. The box has
+    // 75.92 to 80.086 °F, 77.926 °F on average.
+    for line in [
+        "\u{feff}Photo,\"room, kitchen.png\"",
+        "Note,Temperatures are estimated from the photo's brightness.",
+        "Spot,Temperature (°F),Column,Row",
+        "1,79.1,149,53",
+        "2,81.5,20,164",
+        "1 to 2,2.4,0.014,170.2",
+        "Box,Highest (°F),Lowest (°F),Average (°F),Left,Top,Width,Height",
+        "A,80.1,75.9,77.9,150,20,101,71",
+    ] {
+        assert!(lines.contains(&line), "no {line} in {table}");
+    }
+    let picture = image::open(folder.join("result.png")).unwrap().to_rgb8();
+    assert_eq!(picture.dimensions(), (2560, 1920));
+    // The box's yellow left side, halfway down.
+    assert_eq!(picture.get_pixel(1500, 1100 / 2).0, [255, 210, 60]);
+
+    // Never over the photo itself, or over a table nobody was asked about.
+    let before = std::fs::read(&original).unwrap();
+    window.state_mut().export_to(&original);
+    window.run();
+    window.get_by_label_contains("this is the original photo");
+    assert_eq!(std::fs::read(&original).unwrap(), before);
+    std::fs::write(folder.join("other.csv"), "mine").unwrap();
+    window.state_mut().export_to(&folder.join("other.png"));
+    window.run();
+    window.get_by_label_contains("other.csv already exists");
+    assert_eq!(std::fs::read(folder.join("other.csv")).unwrap(), b"mine");
 }

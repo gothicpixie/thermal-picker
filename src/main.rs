@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use eframe::egui;
-use thermal_picker::app::App;
+use thermal_picker::app::{App, Outside};
 
 fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"));
@@ -22,7 +22,7 @@ fn main() -> eframe::Result {
         "Thermal Picker",
         options,
         Box::new(move |cc| {
-            let mut app = App::new(&cc.egui_ctx);
+            let mut app = App::new(&cc.egui_ctx, Outside::real());
             if let Some(photo) = photo {
                 app.open_file(&cc.egui_ctx, &photo);
             }
