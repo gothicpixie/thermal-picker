@@ -7,10 +7,12 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.provider.OpenableColumns;
 import android.view.WindowInsets;
+import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -45,6 +47,17 @@ public class MainActivity extends NativeActivity {
             covered(now.left, now.top, now.right, now.bottom);
             return all;
         });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBackPressed);
+        }
+    }
+
+    /** Leaves the app as the home button does. Otherwise the open photo would be gone. */
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        moveTaskToBack(true);
     }
 
     /**
