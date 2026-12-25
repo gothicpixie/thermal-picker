@@ -124,13 +124,12 @@ impl Stream {
         request
     }
 
-    /// Whether the camera's answer is about other pictures than these. Some cameras
+    /// Whether the camera's answer is about pictures of another size. Some cameras
     /// answer with numbers that mean nothing, and still send what they were asked for.
     pub fn is_refused(&self, format: Format, answer: &[u8]) -> bool {
-        let numbers = |format: &Format| [format.format, format.frame];
-        let answered = answer.get(2..4);
-        let is_answered = |other: &Format| answered == Some(&numbers(other));
-        !is_answered(&format) && self.formats.iter().any(is_answered)
+        let is_answered = |other: &&Format| answer.get(2..4) == Some(&[other.format, other.frame]);
+        let answered = self.formats.iter().find(is_answered);
+        answered.is_some_and(|answered| answered.size != format.size)
     }
 
     /// The narrowest lane that is wide enough for what the camera answered.
@@ -295,7 +294,7 @@ mod tests {
 
     #[test]
     fn an_answer_about_other_pictures_is_noticed() {
-        let stream = Stream::find(HT_203H).unwrap();
+        let mut stream = found();
         let (format, other) = (stream.formats[0], stream.formats[1]);
         assert!(!stream.is_refused(format, &stream.request(format)));
         assert!(stream.is_refused(format, &stream.request(other)));
@@ -303,6 +302,9 @@ mod tests {
         answer[2..4].fill(0);
         assert!(!stream.is_refused(format, &answer));
         assert!(!stream.is_refused(format, &answer[..3]));
+        // The same size under another number is as good.
+        stream.formats[1].size = format.size;
+        assert!(!stream.is_refused(format, &stream.request(other)));
     }
 
     #[test]

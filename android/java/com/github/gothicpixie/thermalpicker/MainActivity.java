@@ -21,15 +21,16 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.WindowInsets;
 import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayOutputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -351,11 +352,15 @@ public class MainActivity extends NativeActivity {
             if (photo == null) {
                 return "Android has no place for it.";
             }
-            try (OutputStream output = getContentResolver().openOutputStream(photo)) {
-                if (output == null) {
+            try (ParcelFileDescriptor place = getContentResolver().openFileDescriptor(photo, "w")) {
+                if (place == null) {
                     throw new IOException("Android has no place for it.");
                 }
-                output.write(file);
+                try (FileOutputStream output = new FileOutputStream(place.getFileDescriptor())) {
+                    output.write(file);
+                    // Otherwise it would be empty if the battery ran out in the next seconds.
+                    output.getFD().sync();
+                }
             }
             ContentValues done = new ContentValues();
             done.put(MediaStore.Images.Media.IS_PENDING, 0);

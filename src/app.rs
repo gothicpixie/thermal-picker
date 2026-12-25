@@ -450,11 +450,7 @@ impl App {
         let has_temperatures = photo.has_measured_temperatures();
         #[cfg(phone)]
         {
-            // On Android, any app can offer photos, under any name.
-            let name = match photo.name.replace(['/', '\0'], "-") {
-                name if ["", ".", ".."].contains(&name.as_str()) => "Photo".into(),
-                name => name,
-            };
+            let name = file_name(&photo.name);
             let copy = system::new_export_folder().and_then(|folder| {
                 let copy = folder.join(name);
                 std::fs::write(&copy, file)?;
@@ -496,7 +492,7 @@ impl App {
                     return;
                 }
             };
-            let picture = folder.join(name.replace('/', "-"));
+            let picture = folder.join(file_name(&name));
             self.export_to(&picture);
             if self.news.take().is_some() {
                 let table = picture.with_extension("csv");
@@ -620,6 +616,34 @@ impl App {
         // Nobody needs to know if it was unplugged after the photo was taken.
         if let (true, Err(error)) = (is_shown, result) {
             self.problem = Some(error.to_string());
+        }
+    }
+}
+
+/// A photo's name as the name of a file. On Android, any app can offer photos, under
+/// any name.
+#[cfg(any(phone, test))]
+fn file_name(name: &str) -> String {
+    match name.replace(['/', '\0'], "-") {
+        name if ["", ".", ".."].contains(&name.as_str()) => "Photo".into(),
+        name => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_can_be_the_name_of_a_file() {
+        for (name, expected) in [
+            ("IMG 1.jpg", "IMG 1.jpg"),
+            ("../a/b\0.png", "..-a-b-.png"),
+            ("", "Photo"),
+            (".", "Photo"),
+            ("..", "Photo"),
+        ] {
+            assert_eq!(file_name(name), expected);
         }
     }
 }
