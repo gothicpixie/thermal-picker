@@ -2,7 +2,7 @@
 
 mod layout;
 
-use std::io::{Cursor, ErrorKind, Write};
+use std::io::{Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -69,6 +69,8 @@ pub struct App {
     /// What was found out about cameras that are not built in.
     cameras: Arc<Remembered>,
     is_phone: bool,
+    /// Android keeps new photos with the phone's pictures instead.
+    #[cfg_attr(target_os = "android", expect(dead_code))]
     photos: PathBuf,
     store: Store,
     photo: Option<OpenPhoto>,
@@ -114,6 +116,8 @@ struct News {
 enum About {
     /// It was just saved.
     File(PathBuf),
+    /// There is nothing to show.
+    Nothing,
     Update,
 }
 
@@ -189,6 +193,7 @@ impl App {
         if let Some(saved) = SavedPhoto::read(file) {
             let mut photo = OpenPhoto::from_handheld(ctx, name, saved, file);
             photo.path = path.map(Path::to_owned);
+            photo.original = self.is_phone.then(|| file.to_owned());
             self.open(ctx, photo);
             return;
         }
@@ -197,7 +202,7 @@ impl App {
         match picture.and_then(|reader| reader.decode()) {
             Ok(picture) => {
                 let measured = camera_photo::measured(file);
-                self.open_picture(ctx, name, &picture, measured, path);
+                self.open_picture(ctx, name, &picture, measured, path, Some(file));
             }
             Err(ImageError::Unsupported(_)) => {
                 self.problem = Some(format!(
@@ -216,6 +221,7 @@ impl App {
         picture: &DynamicImage,
         measured: Option<Measured>,
         path: Option<&Path>,
+        file: Option<&[u8]>,
     ) {
         let size = (picture.width(), picture.height());
         let is_whole = |m: &Measured| camera_photo::picture_size(m.model.size) == size;
@@ -238,6 +244,7 @@ impl App {
         match opened {
             Ok(mut photo) => {
                 photo.path = path.map(Path::to_owned);
+                photo.original = file.filter(|_| self.is_phone).map(<[u8]>::to_owned);
                 self.open(ctx, photo);
             }
             Err(error) => {
@@ -285,7 +292,9 @@ impl App {
     fn paste(&mut self, ctx: &egui::Context) {
         #[cfg(not(phone))]
         match system::paste() {
-            Some(image) => self.open_picture(ctx, "Pasted photo".into(), &image.into(), None, None),
+            Some(image) => {
+                self.open_picture(ctx, "Pasted photo".into(), &image.into(), None, None, None)
+            }
             None => self.problem = Some("There is no picture on the clipboard to paste.".into()),
         }
         #[cfg(phone)]
@@ -373,25 +382,94 @@ impl App {
         let cameras = &self.cameras;
         let mut photo = OpenPhoto::from_camera(ctx, name.clone(), &picture, measured, cameras);
 
-        let path = self.photos.join(&name);
         let file = camera_photo::encode(frame).map_err(std::io::Error::other);
-        let result = file.and_then(|file| {
-            std::fs::create_dir_all(&self.photos)?;
-            std::fs::File::create_new(&path)?.write_all(&file)
+        let saved = file.and_then(|file| {
+            let saved = self.save_new(&name, &file);
+            // It can still be shared if there was no room for it.
+            photo.original = self.is_phone.then_some(file);
+            saved
         });
-        photo.path = result.is_ok().then(|| path.clone());
+        photo.path = saved.as_ref().ok().and_then(|(path, _)| path.clone());
         self.open(ctx, photo);
-        let folder = self.photos.display();
-        match result {
-            Ok(()) => {
-                let home = dirs::home_dir().unwrap_or_default();
-                let folder = self.photos.strip_prefix(home).unwrap_or(&self.photos);
-                let message = format!("Saved in {}", folder.display());
-                self.news = Some(News::new(message, About::File(path)));
-            }
+        match saved {
+            Ok((_, news)) => self.news = Some(news),
             Err(error) => {
+                let folder = self.photos_folder();
                 self.problem = Some(format!("The photo could not be saved in {folder}: {error}"));
             }
+        }
+    }
+
+    /// Keeps a photo that was just taken. Returns where its file is, if the app can
+    /// get at it, and what to say about it.
+    #[cfg(not(target_os = "android"))]
+    fn save_new(&self, name: &str, file: &[u8]) -> std::io::Result<(Option<PathBuf>, News)> {
+        use std::io::Write;
+
+        std::fs::create_dir_all(&self.photos)?;
+        let path = self.photos.join(name);
+        std::fs::File::create_new(&path)?.write_all(file)?;
+        let home = dirs::home_dir().unwrap_or_default();
+        let folder = self.photos.strip_prefix(home).unwrap_or(&self.photos);
+        let message = format!("Saved in {}", folder.display());
+        Ok((Some(path.clone()), News::new(message, About::File(path))))
+    }
+
+    /// Keeps a photo that was just taken where the phone's gallery finds it.
+    #[cfg(target_os = "android")]
+    fn save_new(&self, name: &str, file: &[u8]) -> std::io::Result<(Option<PathBuf>, News)> {
+        system::save_photo(name, file)?;
+        let message = format!("Saved in {}", self.photos_folder());
+        Ok((None, News::new(message, About::Nothing)))
+    }
+
+    /// Where new photos go, to name it in a message.
+    fn photos_folder(&self) -> String {
+        #[cfg(not(target_os = "android"))]
+        return self.photos.display().to_string();
+        #[cfg(target_os = "android")]
+        return "Pictures/Thermal Picker".into();
+    }
+
+    /// The file of the photo that is open, on a phone.
+    pub fn original(&self) -> Option<&Vec<u8>> {
+        self.photo.as_ref()?.original.as_ref()
+    }
+
+    /// Sends the photo as it was saved, with its temperatures, unlike an export.
+    fn share_original(&mut self) {
+        let Some((photo, file)) = self
+            .photo
+            .as_ref()
+            .and_then(|p| Some((p, p.original.as_ref()?)))
+        else {
+            return;
+        };
+        self.problem = None;
+        self.news = None;
+        let has_temperatures = photo.has_measured_temperatures();
+        #[cfg(phone)]
+        {
+            let name = photo.name.replace('/', "-");
+            let copy = system::new_export_folder().and_then(|folder| {
+                let copy = folder.join(name);
+                std::fs::write(&copy, file)?;
+                Ok(copy)
+            });
+            match copy {
+                Ok(copy) => system::share(&[copy]),
+                Err(error) => {
+                    self.problem = Some(format!("The photo could not be shared: {error}."));
+                    return;
+                }
+            }
+        }
+        #[cfg(not(phone))]
+        let _ = file; // Only phones have the button.
+        if has_temperatures {
+            let message = "Send it as a file. Apps that send it as a photo usually remove the \
+                           temperatures.";
+            self.news = Some(News::new(message.into(), About::Nothing));
         }
     }
 

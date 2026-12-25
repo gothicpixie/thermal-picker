@@ -29,12 +29,14 @@ want it to.
    [latest release](https://github.com/gothicpixie/thermal-picker/releases/latest).
 2. **Mac:** open it and move Thermal Picker to Applications. **Windows:** right-click
    the ZIP file, choose **Extract All**, and open Thermal Picker in the new folder.
+   **Android:** open the APK file on the phone.
 3. The first time, a Mac asks if you want to open an app from the internet: choose
    **Open**. Windows may say it protected your PC, because the Windows app is not
-   signed: choose **More info**, then **Run anyway**.
+   signed: choose **More info**, then **Run anyway**. Android asks you to allow installing
+   apps from your browser or file manager.
 
-It needs macOS 11 or newer, or Windows 11. The "N" editions of Windows also need Microsoft's
-free Media Feature Pack to use the camera.
+It needs macOS 11 or newer, Windows 11, or Android 11 or newer. The "N" editions of
+Windows also need Microsoft's free Media Feature Pack to use the camera.
 
 No camera at hand? Try it with the [demo photo](docs/demo-photo.jpg).
 
@@ -104,7 +106,9 @@ photos.
 - The original photo, not a crop or a screenshot.
 
 Without the marks, or from another app, a white hot or black hot photo needs [two
-temperatures you know](#photos-from-other-apps).
+temperatures you know](#photos-from-other-apps). To get the marks in HTi's app, turn on
+its point, line or box measuring tool before you take the photo: they only show while
+one is on.
 
 ### Photos from handheld cameras
 
@@ -179,16 +183,23 @@ others.
 
 <img src="docs/images/phone.png" width="260" align="right" alt="The app on a phone, with two spots compared">
 
-The app also runs on iPhone, iPad and Android 11 or newer, to read photos from the
-phone app and from handheld cameras. There is no download yet: you need to [build
-it](CONTRIBUTING.md#build-the-apps). So far it has been tried only in Apple's simulator
-and on a virtual phone with Android 16.
+The app also runs on Android, iPhone and iPad, to read photos from the phone app and
+from handheld cameras. For Android there is a [download](#install-it). For iPhone and iPad
+you need to [build it](CONTRIBUTING.md#build-the-apps). So far it has been tried only on a
+virtual phone with Android 16 and in Apple's simulator, not yet on a real one.
 
 Tap a pixel to read it, and drag to draw a box. To compare two spots, tap the first
 one again. **Export** opens the phone's share menu.
 
-It cannot take photos there. iPhones do not let apps use this camera over USB, and on
-Android the app does not do it yet.
+**Share original** sends the photo itself. If it was taken with this app, it has the
+temperature of every pixel in it, and the app reads them on any phone or computer. Send it
+as a file or by email: apps that send it as a photo usually remove the temperatures.
+
+On Android, plug the camera into the phone, tap **Take photo** and allow the app to
+use it. The photo is saved in Pictures/Thermal Picker. This is new: it has been tried
+only on a virtual phone that got the pictures of a real HT-203H through a Mac, not yet
+on a real phone. iPhones do not let apps use this camera over USB, so they cannot take
+photos.
 
 <br clear="right">
 

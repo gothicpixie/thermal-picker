@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, Key, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
-    Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, vec2,
+    self, Align, Align2, Color32, ColorImage, Key, Layout, Pos2, Rect, Response, RichText, Sense,
+    Shape, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, vec2,
 };
 use egui_phosphor::regular as icons;
 
-use crate::camera::{Camera, CameraError, Driver, Frame, Sight};
+use crate::camera::{Camera, CameraError, Driver, Frame, SLOW_WARM_UP, Sight};
 use crate::model::Remembered;
 use crate::photo::SIZE;
 use crate::temperatures::{Selection, Unit};
@@ -98,10 +98,17 @@ impl Aim {
 
     pub fn ui(&mut self, ui: &mut Ui, unit: Unit) -> Option<Choice> {
         const CONTROLS: f32 = 116.0;
+        const CONTROLS_BESIDE: f32 = 190.0;
         let progress = self.sight.as_ref().map_or(0.0, |sight| sight.warm_up);
         let is_ready = progress >= 1.0;
         let whole = ui.available_rect_before_wrap();
-        let (above, below) = whole.split_top_bottom_at_y(whole.bottom() - CONTROLS);
+        // On a phone held sideways, the picture needs the height.
+        let is_sideways = whole.height() < 420.0 && whole.width() > whole.height() * 1.4;
+        let (above, below) = if is_sideways {
+            whole.split_left_right_at_x(whole.right() - CONTROLS_BESIDE)
+        } else {
+            whole.split_top_bottom_at_y(whole.bottom() - CONTROLS)
+        };
 
         let model = self.sight.as_ref().map(|sight| &sight.frame.model);
         let is_confirmed = model.is_none_or(|model| model.confirmed);
@@ -128,7 +135,11 @@ impl Aim {
         draw_state(&painter, area.left_top() + vec2(12.0, 12.0), state, colour);
 
         let mut choice = None;
-        let middle = Pos2::new(below.center().x, below.top() + 50.0);
+        let middle = if is_sideways {
+            below.center() - vec2(0.0, 40.0)
+        } else {
+            Pos2::new(below.center().x, below.top() + 50.0)
+        };
         let shutter = shutter(ui, middle, progress);
         if is_ready && !self.was_ready {
             // So that the space bar and Enter take the photo.
@@ -138,7 +149,12 @@ impl Aim {
         if shutter.clicked() && is_ready {
             choice = self.sight.as_ref().map(|s| Choice::Take(s.frame.clone()));
         }
-        let place = Rect::from_center_size(middle - vec2(104.0, 0.0), vec2(90.0, 32.0));
+        let beside = if is_sideways {
+            vec2(0.0, 62.0)
+        } else {
+            vec2(-104.0, 0.0)
+        };
+        let place = Rect::from_center_size(middle + beside, vec2(90.0, 32.0));
         let cancel = ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
             widgets::button(ui, icons::X, "Cancel", Look::Normal, true).clicked()
         });
@@ -146,15 +162,25 @@ impl Aim {
             choice = Some(Choice::Cancel);
         }
         let hint = match (is_ready, is_confirmed) {
+            (false, _) if progress >= SLOW_WARM_UP => {
+                "Still calibrating. This can take over a minute if the camera was just off."
+            }
             (false, _) => "The camera is calibrating itself. This takes about 20 seconds.",
             (true, false) => "Take a photo of something whose temperature you know.",
             (true, true) => "Aim the camera, then take the photo.",
         };
-        let place = Rect::from_center_size(middle + vec2(0.0, 52.0), vec2(below.width(), 18.0));
-        ui.put(
-            place,
-            egui::Label::new(RichText::new(hint).color(theme::SOFT)),
-        );
+        let (offset, height) = if is_sideways {
+            (118.0, 72.0)
+        } else {
+            (52.0, 18.0)
+        };
+        let room = vec2(below.width() - 12.0, height);
+        let place = Rect::from_center_size(middle + vec2(0.0, offset), room);
+        let hint = RichText::new(hint).color(theme::SOFT);
+        let text = UiBuilder::new().max_rect(place);
+        ui.scope_builder(text.layout(Layout::top_down(Align::Center)), |ui| {
+            ui.label(hint)
+        });
         choice
     }
 }

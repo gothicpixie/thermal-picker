@@ -97,6 +97,7 @@ impl App {
             Action::Open => self.choose_file(ctx),
             Action::Paste => self.paste(ctx),
             Action::TakePhoto => self.aim(ctx),
+            Action::Share => self.share_original(),
             Action::Export => self.choose_export(),
         }
     }
@@ -105,7 +106,7 @@ impl App {
         match action {
             Action::Open | Action::Paste => true,
             Action::TakePhoto => !self.is_aiming(),
-            Action::Export => self.shows_photo(),
+            Action::Share | Action::Export => self.shows_photo(),
         }
     }
 
@@ -114,6 +115,8 @@ impl App {
         match action {
             Action::Open | Action::Export => true,
             Action::Paste => !self.is_phone,
+            // Computers have the file itself.
+            Action::Share => self.is_phone,
             Action::TakePhoto => self.camera.is_some(),
         }
     }
@@ -123,10 +126,13 @@ impl App {
         let bar = ui.max_rect();
         let left = title_bar(ui, bar);
 
+        let is_phone = self.is_phone;
         let mut action = None;
         let mut button = |ui: &mut Ui, wanted: Action, look: Look, enabled: bool| {
             let (icon, text) = wanted.label();
-            let hint = wanted.hint();
+            // A phone held sideways has less room than a computer.
+            let text = if is_phone { wanted.caption() } else { text };
+            let hint = wanted.hint(is_phone);
             let button = widgets::button(ui, icon, text, look, enabled);
             if button.on_hover_text(hint).clicked() {
                 action = Some(wanted);
@@ -136,6 +142,7 @@ impl App {
             Action::Open,
             Action::Paste,
             Action::TakePhoto,
+            Action::Share,
             Action::Export,
         ]
         .map(|action| self.can(action));
@@ -155,7 +162,10 @@ impl App {
                 if self.has(Action::TakePhoto) {
                     button(ui, Action::TakePhoto, Look::Main, can[2]);
                 }
-                button(ui, Action::Export, Look::Normal, can[3]);
+                button(ui, Action::Export, Look::Normal, can[4]);
+                if self.has(Action::Share) {
+                    button(ui, Action::Share, Look::Normal, can[3]);
+                }
                 ui.add_space(4.0);
                 widgets::unit_switch(ui, &mut unit, "Show in");
                 ui.add_space(8.0);
@@ -230,7 +240,12 @@ impl App {
         egui::Panel::bottom("actions")
             .frame(bar_frame(8))
             .show(ui, |ui| {
-                let mut actions = vec![Action::Open, Action::TakePhoto, Action::Export];
+                let mut actions = vec![
+                    Action::Open,
+                    Action::TakePhoto,
+                    Action::Share,
+                    Action::Export,
+                ];
                 actions.retain(|action| self.has(*action));
                 ui.columns(actions.len(), |columns| {
                     for (ui, action) in columns.iter_mut().zip(actions) {
@@ -331,6 +346,10 @@ impl App {
             (None, Some(news)) => (Tone::Good, &news.message, Some(&news.about)),
             (None, None) => return,
         };
+        let has_button = match about {
+            Some(About::File(_) | About::Update) => true,
+            Some(About::Nothing) | None => false,
+        };
         let (mut close, mut open_settings) = (false, false);
         let width = (ctx.content_rect().width() - 24.0).min(560.0);
         // In the middle of the photo's part of the window, above the line of
@@ -358,7 +377,7 @@ impl App {
                     .shadow(shadow)
                     .show(ui, |ui| {
                         // Icon, gaps, cross and the button.
-                        let others = if about.is_some() { 190.0 } else { 66.0 };
+                        let others = if has_button { 190.0 } else { 66.0 };
                         let (room, font) = (width - 28.0 - others, theme::body(13.5));
                         let text = ui.painter().layout(text.clone(), font, theme::TEXT, room);
                         ui.horizontal(|ui| {
@@ -383,7 +402,7 @@ impl App {
                                 Some(About::Update) => {
                                     open_settings = ui.button("See what's new").clicked();
                                 }
-                                None => {}
+                                Some(About::Nothing) | None => {}
                             }
                             close = widgets::remove_button(ui, "Close message");
                         });
@@ -404,6 +423,8 @@ enum Action {
     Open,
     Paste,
     TakePhoto,
+    /// The file as it is.
+    Share,
     Export,
 }
 
@@ -414,6 +435,7 @@ impl Action {
             Self::Open => (icons::FOLDER_OPEN, "Open photo…"),
             Self::Paste => (icons::CLIPBOARD_TEXT, "Paste"),
             Self::TakePhoto => (icons::CAMERA, "Take photo…"),
+            Self::Share => (icons::SHARE_NETWORK, "Share original…"),
             Self::Export => (icons::EXPORT, "Export…"),
         }
     }
@@ -424,15 +446,18 @@ impl Action {
             Self::Open => "Open",
             Self::Paste => "Paste",
             Self::TakePhoto => "Take photo",
+            Self::Share => "Share original",
             Self::Export => "Export",
         }
     }
 
-    fn hint(self) -> &'static str {
+    fn hint(self, is_phone: bool) -> &'static str {
         match self {
             Self::Open => "Open a photo from the camera's phone app, or one taken here",
             Self::Paste => "Open the photo you copied",
+            Self::TakePhoto if is_phone => "Use the thermal camera plugged into this device",
             Self::TakePhoto => "Use the thermal camera plugged into this computer",
+            Self::Share => "Send the photo's file as it is, with any temperatures in it",
             Self::Export => "Save the marked-up photo and a table of its readings",
         }
     }
@@ -487,19 +512,24 @@ fn start_screen(
     let room = ui.available_rect_before_wrap();
     let width = room.width().min(430.0);
     let height = if has_camera { 392.0 } else { 306.0 };
+    // On a phone held sideways.
+    let is_low = room.height() < height;
+    let height = if is_low { height - 116.0 } else { height };
     let place = Rect::from_center_size(room.center(), vec2(width, height));
     let mut chosen = None;
     ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.image((icon.id(), vec2(84.0, 84.0)));
-            ui.add_space(16.0);
+            if !is_low {
+                ui.image((icon.id(), vec2(84.0, 84.0)));
+                ui.add_space(16.0);
+            }
             let title = RichText::new("Thermal Picker").font(theme::bold(26.0));
             ui.label(title.color(theme::TEXT));
             ui.add_space(6.0);
             let text = "Read the temperature of any pixel in a thermal photo.";
             ui.label(RichText::new(text).size(14.5).color(theme::SOFT));
-            ui.add_space(28.0);
+            ui.add_space(if is_low { 12.0 } else { 28.0 });
             for (action, name, detail) in [
                 (
                     Action::Open,
@@ -509,7 +539,11 @@ fn start_screen(
                 (
                     Action::TakePhoto,
                     "Take a photo",
-                    "With the camera plugged into this computer",
+                    if is_phone {
+                        "With the camera plugged into this device"
+                    } else {
+                        "With the camera plugged into this computer"
+                    },
                 ),
             ] {
                 if action == Action::TakePhoto && !has_camera {

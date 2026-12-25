@@ -72,9 +72,11 @@ your computer, which is fine for trying it out: `adb install "dist/Thermal Picke
    `CHANGELOG.md` under a title with that number. In `README.md`, take out the notes
    about what the last version could not do.
 2. Once that is on `main`, tag it, for example `git tag v0.5.0`, and push the tag.
-   GitHub runs the checks, builds both apps and puts them in a draft release.
+   GitHub runs the checks, builds the apps and puts them in a draft release.
 3. Sign the Mac app with `tools/notarize.sh`. Without this, macOS warns about the
    app and people have to allow it in System Settings.
-4. Try both downloads, then publish the draft.
+4. Sign the Android app with `tools/sign_android.sh`. It needs the project's own key:
+   phones refuse an update that is signed with another one.
+5. Try the downloads, then publish the draft.
 
 To only build the apps, run **Release** by hand on the **Actions** tab.

@@ -1,22 +1,38 @@
 package com.github.gothicpixie.thermalpicker;
 
+import android.Manifest;
 import android.app.NativeActivity;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
+import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Insets;
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Process;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.WindowInsets;
 import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 /** Shows the app, which is written in Rust, and asks Android for what only Java can. */
 public class MainActivity extends NativeActivity {
@@ -25,11 +41,19 @@ public class MainActivity extends NativeActivity {
     }
 
     private static final int CHOOSE = 1;
+    private static final int ALLOW = 2;
+    private static final String ANSWERED = "com.github.gothicpixie.thermalpicker.ANSWERED";
     /** No thermal photo is nearly as large, and phones have little memory. */
     private static final int LARGEST = 64 << 20;
 
     /** The photo that was chosen last. */
     private Uri latest;
+
+    /** The cameras that are open, and their names. */
+    private final List<UsbDeviceConnection> cameras = new ArrayList<>();
+    private final List<String> cameraNames = new ArrayList<>();
+    /** Opens once Android has the answer to whether the app may use cameras. */
+    private volatile CountDownLatch answered = new CountDownLatch(0);
 
     // These are in src/system/android.rs.
 
@@ -175,15 +199,166 @@ public class MainActivity extends NativeActivity {
         for (String path : paths) {
             files.add(ExportedFiles.uri(path));
         }
-        Intent intent = new Intent(Intent.ACTION_SEND_MULTIPLE)
+        Intent intent = new Intent()
                 .setType("*/*")
-                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, files)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (files.size() == 1) {
+            intent.setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, files.get(0));
+        } else {
+            intent.setAction(Intent.ACTION_SEND_MULTIPLE)
+                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, files);
+        }
         ClipData clip = ClipData.newUri(getContentResolver(), null, files.get(0));
         for (Uri file : files.subList(1, files.size())) {
             clip.addItem(getContentResolver(), new ClipData.Item(file));
         }
         intent.setClipData(clip);
         runOnUiThread(() -> startActivity(Intent.createChooser(intent, null)));
+    }
+
+    /**
+     * Opens every USB camera. Asks for permission if needed, and waits for the answers, so this
+     * must not be called in the main thread. Returns how many there are, or -1 if the app is not
+     * allowed to use any of them.
+     */
+    synchronized int openCameras() throws InterruptedException {
+        closeCameras();
+        UsbManager usb = getSystemService(UsbManager.class);
+        List<UsbDevice> found = new ArrayList<>();
+        if (usb != null) {
+            for (UsbDevice device : usb.getDeviceList().values()) {
+                if (isCamera(device)) {
+                    found.add(device);
+                }
+            }
+        }
+        if (found.isEmpty()) {
+            return 0;
+        }
+        // Without this, Android refuses USB cameras without asking.
+        if (!mayUseCameras()) {
+            answered = new CountDownLatch(1);
+            runOnUiThread(() ->
+                    requestPermissions(new String[] {Manifest.permission.CAMERA}, ALLOW));
+            answered.await();
+            if (!mayUseCameras()) {
+                return -1;
+            }
+        }
+        boolean isRefused = false;
+        for (UsbDevice device : found) {
+            if (!usb.hasPermission(device)) {
+                ask(usb, device);
+            }
+            if (!usb.hasPermission(device)) {
+                // It may also have been unplugged.
+                isRefused |= usb.getDeviceList().containsKey(device.getDeviceName());
+                continue;
+            }
+            UsbDeviceConnection camera = usb.openDevice(device);
+            if (camera != null) {
+                String name = device.getProductName();
+                cameras.add(camera);
+                cameraNames.add(name == null ? "USB camera" : name);
+            }
+        }
+        return cameras.isEmpty() && isRefused ? -1 : cameras.size();
+    }
+
+    String cameraName(int i) {
+        return cameraNames.get(i);
+    }
+
+    /** The number of the open file, which the Rust side uses to talk to the camera. */
+    int cameraFile(int i) {
+        return cameras.get(i).getFileDescriptor();
+    }
+
+    synchronized void closeCameras() {
+        for (UsbDeviceConnection camera : cameras) {
+            camera.close();
+        }
+        cameras.clear();
+        cameraNames.clear();
+    }
+
+    private static boolean isCamera(UsbDevice device) {
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            if (device.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_VIDEO) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean mayUseCameras() {
+        return checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        if (request == ALLOW) {
+            answered.countDown();
+        }
+    }
+
+    /** Asks whether the app may use this device, and waits for the answer. */
+    private void ask(UsbManager usb, UsbDevice device) throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                done.countDown();
+            }
+        };
+        IntentFilter filter = new IntentFilter(ANSWERED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(receiver, filter);
+        }
+        try {
+            Intent intent = new Intent(ANSWERED).setPackage(getPackageName());
+            usb.requestPermission(device, PendingIntent.getBroadcast(
+                    this, 0, intent, PendingIntent.FLAG_IMMUTABLE));
+            done.await();
+        } finally {
+            unregisterReceiver(receiver);
+        }
+    }
+
+    /** Returns what went wrong, or null. No permission is needed for the app's own photos. */
+    String savePhoto(String name, byte[] file) {
+        ContentValues about = new ContentValues();
+        about.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+        about.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        about.put(MediaStore.Images.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_PICTURES + "/Thermal Picker");
+        // Other apps do not see it until it is complete.
+        about.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri photo = null;
+        try {
+            photo = getContentResolver().insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, about);
+            if (photo == null) {
+                return "Android has no place for it.";
+            }
+            try (OutputStream output = getContentResolver().openOutputStream(photo)) {
+                if (output == null) {
+                    throw new IOException("Android has no place for it.");
+                }
+                output.write(file);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            getContentResolver().update(photo, done, null, null);
+            return null;
+        } catch (Exception error) {
+            if (photo != null) {
+                getContentResolver().delete(photo, null, null);
+            }
+            return String.valueOf(error.getLocalizedMessage());
+        }
     }
 }

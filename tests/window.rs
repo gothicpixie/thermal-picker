@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::accesskit::Role;
 use eframe::egui::epaint::MarginF32;
 use eframe::egui::{
-    DroppedFile, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, SafeAreaInsets,
+    DroppedFile, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, SafeAreaInsets,
     TouchDeviceId, TouchId, TouchPhase, Vec2, vec2,
 };
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
 use thermal_picker::app::{App, Outside};
 use thermal_picker::camera::{CameraError, Driver, Offer};
 use thermal_picker::temperatures::Size;
@@ -55,10 +55,18 @@ fn window_with(folder: &Path, camera: Driver, updates: update::Fetch) -> Harness
 
 /// The app on a phone whose screen is `covered` at the edges.
 fn phone(size: Vec2, covered: MarginF32) -> Harness<'static, App> {
-    let folder = folder();
+    phone_in(&folder(), size, covered, None)
+}
+
+fn phone_in(
+    folder: &Path,
+    size: Vec2,
+    covered: MarginF32,
+    camera: Option<Driver>,
+) -> Harness<'static, App> {
     let outside = Outside {
         is_phone: true,
-        camera: None,
+        camera,
         photos: folder.join("photos"),
         work: folder.join("work"),
         updates: None,
@@ -296,6 +304,106 @@ fn a_phone_has_no_camera_and_nothing_to_paste() {
     assert!(phone.get_by_label("Show in °C").rect().top() > IPHONE.1.top);
     let export = phone.get_by_role_and_label(Role::Button, "Export…");
     assert!(export.rect().bottom() <= IPHONE.0.y - IPHONE.1.bottom);
+}
+
+#[test]
+fn a_phone_with_a_camera_takes_photos() {
+    let folder = folder();
+    let (size, covered) = IPHONE;
+    let mut phone = phone_in(&folder, size, covered, Some(HT_203H.driver()));
+    phone.get_by_role_and_label(Role::Button, "Take photo…");
+    click_button(&mut phone, "Take a photo");
+    wait_for(&mut phone, KNOWN_CAMERA);
+    // What the camera sees is on the screen.
+    phone.get_by_label("Camera");
+    click_button(&mut phone, "Take photo");
+    phone.run();
+    phone.get_by_label("Photo");
+    phone.get_by_label_contains("Saved in");
+    assert_eq!(std::fs::read_dir(folder.join("photos")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_phone_shares_the_original_with_its_temperatures() {
+    let folder = folder();
+    let (size, covered) = IPHONE;
+    let mut phone = phone_in(&folder, size, covered, Some(HT_203H.driver()));
+    let share = |phone: &Harness<App>| {
+        let share = phone.get_by_role_and_label(Role::Button, "Share original…");
+        !share.accesskit_node().is_disabled()
+    };
+    assert!(!share(&phone));
+    click_button(&mut phone, "Take a photo");
+    wait_for(&mut phone, KNOWN_CAMERA);
+    click_button(&mut phone, "Take photo");
+    phone.run();
+    assert!(share(&phone));
+    let saved = std::fs::read_dir(folder.join("photos")).unwrap().next();
+    let saved = std::fs::read(saved.unwrap().unwrap().path()).unwrap();
+    assert!(phone.state().original() == Some(&saved));
+    click_button(&mut phone, "Share original…");
+    phone.get_by_label_contains("Send it as a file.");
+
+    // Photos from elsewhere stay as they are, too.
+    let room = photo("room");
+    drop_file(&mut phone, &room);
+    assert!(phone.state().original() == Some(&std::fs::read(room).unwrap()));
+    click_button(&mut phone, "Share original…");
+    assert!(
+        phone
+            .query_by_label_contains("Send it as a file.")
+            .is_none()
+    );
+}
+
+#[test]
+fn everything_fits_on_a_phone_held_sideways() {
+    let covered = |left, right, top, bottom| MarginF32 {
+        left,
+        right,
+        top,
+        bottom,
+    };
+    for (size, covered) in [
+        (vec2(640.0, 360.0), covered(0.0, 0.0, 24.0, 0.0)),
+        (vec2(800.0, 360.0), covered(32.0, 48.0, 24.0, 0.0)),
+        (vec2(874.0, 402.0), covered(62.0, 62.0, 0.0, 21.0)),
+    ] {
+        let mut phone = phone_in(&folder(), size, covered, Some(HT_203H.driver()));
+        let room = Rect::from_min_size(Pos2::ZERO, size) - covered;
+        let check = |phone: &Harness<App>, labels: &[&str]| {
+            let mut others: Vec<(&str, Rect)> = Vec::new();
+            for label in labels {
+                let area = phone.get_by_role_and_label(Role::Button, label).rect();
+                assert!(room.contains_rect(area), "{label} at {area} on {size}");
+                for (other, taken) in &others {
+                    let shared = area.intersect(*taken);
+                    let is_apart = shared.width() <= 0.5 || shared.height() <= 0.5;
+                    assert!(is_apart, "{label} is on {other} on {size}");
+                }
+                others.push((label, area));
+            }
+        };
+        let bar = ["Open", "Share original", "Export", "Take photo", "Settings"];
+        check(&phone, &bar);
+        check(&phone, &["Settings", "Open a photo", "Take a photo"]);
+        click_button(&mut phone, "Take a photo");
+        wait_for(&mut phone, KNOWN_CAMERA);
+        check(&phone, &["Cancel", "Settings", "Export"]);
+        let camera = phone.get_by_label("Camera").rect();
+        assert!(room.contains_rect(camera) && camera.height() > room.height() * 0.6);
+        let cancel = phone.get_by_role_and_label(Role::Button, "Cancel").rect();
+        assert!(cancel.left() >= camera.right());
+        let hint = phone.get_by_label_contains(KNOWN_CAMERA).rect();
+        assert!(room.contains_rect(hint) && hint.left() >= camera.right());
+
+        drop_file(&mut phone, &photo("room"));
+        check(&phone, &bar);
+        let shown = phone.get_by_label("Photo").rect();
+        assert!(room.contains_rect(shown) && shown.height() > room.height() * 0.5);
+        tap(&mut phone, shown.center());
+        phone.get_by_label("Spot 1");
+    }
 }
 
 #[test]
@@ -544,7 +652,7 @@ fn printed_numbers_can_be_corrected() {
     };
     retype(&mut window, "");
     window.get_by_label("Type the hottest temperature from the photo.");
-    window.get_by_label("?");
+    window.get_by_label("no scale yet");
     window.get_by_label("Spot 1"); // Backspace in the field left the spot alone.
     retype(&mut window, "60");
     window.get_by_label("The hottest temperature must be above the coldest.");
@@ -909,7 +1017,7 @@ fn a_new_camera_without_degrees_learns_them_from_two_temperatures() {
         click_share(window, (column + 0.5) / 200.0, 0.3, Modifiers::NONE);
     };
     click(&mut window, 20.0); // 25 °C.
-    window.get_by_label("?");
+    window.get_by_label("no scale yet");
     type_real_temperature(&mut window, "25");
     window.get_by_label_contains("One known temperature is not enough");
     window.get_by_label_contains("Add a spot at least 10\u{a0}°C warmer or colder.");

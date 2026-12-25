@@ -2,6 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.github.gothicpixie.thermalpicker">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
+    <!-- Android asks for this before an app may use a USB camera. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Without them, the app can still open photos. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <application
         android:label="Thermal Picker"
         android:icon="@mipmap/icon"

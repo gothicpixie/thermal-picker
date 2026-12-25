@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.Locale;
 
 /** Lets the apps that someone shares an exported photo with read it, and nothing else. */
 public class ExportedFiles extends ContentProvider {
@@ -62,7 +63,15 @@ public class ExportedFiles extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return uri.toString().endsWith(".csv") ? "text/csv" : "image/png";
+        String name = String.valueOf(uri.getLastPathSegment()).toLowerCase(Locale.ROOT);
+        if (name.endsWith(".csv")) {
+            return "text/csv";
+        }
+        if (name.endsWith(".png")) {
+            return "image/png";
+        }
+        return name.endsWith(".jpg") || name.endsWith(".jpeg")
+                ? "image/jpeg" : "application/octet-stream";
     }
 
     @Override

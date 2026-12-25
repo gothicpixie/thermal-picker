@@ -1,6 +1,6 @@
 [package]
 name = "thermal-picker"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Take or open a photo from an HTi thermal camera and read the temperature of any pixel"
@@ -40,6 +40,7 @@ eframe = { version = "0.35", default-features = false, features = [
     "wgpu",
 ] }
 jni = "0.22"
+libc = "0.2"
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]

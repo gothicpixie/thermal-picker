@@ -117,6 +117,10 @@ pub fn in_front(_: EnvUnowned, _: JClass, is_in_front: bool) {
     IN_FRONT.store(is_in_front, Ordering::Relaxed);
 }
 
+pub fn is_in_front() -> bool {
+    IN_FRONT.load(Ordering::Relaxed)
+}
+
 fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -149,6 +153,66 @@ fn with_activity(call: impl FnOnce(&mut Env, &JObject) -> Result<(), Error>) {
         let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&activity)? };
         call(env, &activity)
     });
+}
+
+/// The USB cameras that are plugged in, opened. They are closed when this is dropped.
+pub struct UsbCameras {
+    all: Vec<(String, i32)>,
+}
+
+impl UsbCameras {
+    /// Waits until the questions that Android asks are answered. `None` if the app is
+    /// not allowed to use any camera.
+    pub fn open() -> Option<Self> {
+        let mut count = -1;
+        let mut all = Vec::new();
+        with_activity(|env, activity| {
+            let open = env.call_method(activity, jni_str!("openCameras"), jni_sig!("()I"), &[])?;
+            count = open.i()?;
+            for i in 0..count {
+                let i = [JValue::Int(i)];
+                let (name, file) = (jni_str!("cameraName"), jni_str!("cameraFile"));
+                let name =
+                    env.call_method(activity, name, jni_sig!("(I)Ljava/lang/String;"), &i)?;
+                let name = env.cast_local::<JString>(name.l()?)?.to_string();
+                let file = env.call_method(activity, file, jni_sig!("(I)I"), &i)?;
+                all.push((name, file.i()?));
+            }
+            Ok(())
+        });
+        let cameras = Self { all };
+        (count >= 0).then_some(cameras)
+    }
+
+    /// Their names and open files.
+    pub fn list(&self) -> impl Iterator<Item = (String, i32)> {
+        self.all.iter().cloned()
+    }
+}
+
+impl Drop for UsbCameras {
+    fn drop(&mut self) {
+        with_activity(|env, activity| {
+            env.call_method(activity, jni_str!("closeCameras"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+}
+
+/// Saves a photo in Pictures/Thermal Picker, where other apps find it too.
+pub fn save_photo(name: &str, file: &[u8]) -> std::io::Result<()> {
+    let mut problem = Some("Android did not answer.".to_owned());
+    with_activity(|env, activity| {
+        let name = JString::from_str(env, name)?;
+        let file = env.byte_array_from_slice(file)?;
+        let given = [JValue::Object(&name), JValue::Object(&file)];
+        let kind = jni_sig!("(Ljava/lang/String;[B)Ljava/lang/String;");
+        let answer = env.call_method(activity, jni_str!("savePhoto"), kind, &given)?;
+        let answer = env.cast_local::<JString>(answer.l()?)?;
+        problem = (!answer.is_null()).then(|| answer.to_string());
+        Ok(())
+    });
+    problem.map_or(Ok(()), |problem| Err(std::io::Error::other(problem)))
 }
 
 /// Shows the system's file picker. The app gets the chosen photo only, so it

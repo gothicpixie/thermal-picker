@@ -52,9 +52,15 @@ To the computer, the camera is a webcam with a 256 x 384 picture. The top half i
 what it shows and the bottom half holds the temperatures, in steps of 1/64 K.
 [`src/camera.rs`](../src/camera.rs) reads both.
 
+Android does not offer such a camera to apps, so there the app reads it over USB by itself
+([`src/camera/android.rs`](../src/camera/android.rs) and
+[`src/camera/uvc.rs`](../src/camera/uvc.rs)). That works only with cameras that send at a
+steady pace, which USB calls isochronous.
+
 After it starts, the camera closes its shutter three times to calibrate itself,
 and repeats the same frame meanwhile. Before the third time its temperatures are
-up to 25 °F off, so the app waits for that.
+up to 25 °F off, so the app waits for that. If the camera was off for only a few seconds,
+the third time comes after 40 to 80 seconds instead of 17.
 
 [`src/camera_photo.rs`](../src/camera_photo.rs) stores the temperatures in an
 extra block of the PNG file.

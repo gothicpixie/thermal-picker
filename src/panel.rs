@@ -10,7 +10,7 @@ use egui_phosphor::regular as icons;
 
 use crate::known::Known;
 use crate::numbers::Numbers;
-use crate::open_photo::{OpenPhoto, Source, adds_to_selection, at_least, number, show};
+use crate::open_photo::{NO_SCALE, OpenPhoto, Source, adds_to_selection, at_least, number, show};
 use crate::temperatures::{POSSIBLE, Reading, Selection, Summary, Unit};
 use crate::theme;
 use crate::widgets::{self, Look, Tone};
@@ -70,9 +70,22 @@ impl OpenPhoto {
                 });
             });
             let reading = self.reading(spot.column, spot.row, unit);
-            let large = RichText::new(&reading).font(theme::bold(42.0));
+            let size = if reading == NO_SCALE { 28.0 } else { 42.0 };
+            let large = RichText::new(&reading).font(theme::bold(size));
             ui.add(Label::new(large.color(theme::TEXT)).extend());
-            if reading == self.no_reading() {
+            if reading == NO_SCALE {
+                let text = match self.source {
+                    Source::Estimated { .. } => {
+                        "The temperatures printed on the photo are needed first. Check them under \
+                         “Printed on the photo”."
+                    }
+                    Source::Numbers(_) => {
+                        "Nothing says how warm this is yet. Type two temperatures you know under \
+                         “Known temperatures”."
+                    }
+                };
+                ui.label(RichText::new(text).small());
+            } else if reading == self.no_reading() {
                 let text = if self.is_from_handheld() {
                     "The camera could not measure this pixel. Try one next to it."
                 } else {
@@ -179,8 +192,13 @@ impl OpenPhoto {
                     });
                 });
                 let found = self.temperatures().and_then(|t| t.summary(area, unit));
+                // Everything in a box can be covered, which is not the same.
+                let missing = match self.temperatures() {
+                    Some(_) => self.no_reading(),
+                    None => NO_SCALE,
+                };
                 let text = |reading: fn(Summary) -> Reading| {
-                    found.map_or("?".into(), |found| show(reading(found), unit))
+                    found.map_or(missing.into(), |found| show(reading(found), unit))
                 };
                 let values = [
                     ("Highest", theme::HOT, text(|f| f.highest.reading)),

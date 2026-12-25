@@ -4018,7 +4018,7 @@ dependencies = [
 
 [[package]]
 name = "thermal-picker"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "android-activity",
  "arboard",
@@ -4034,6 +4034,7 @@ dependencies = [
  "image",
  "jni",
  "libblackbody",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",

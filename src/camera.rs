@@ -8,6 +8,7 @@ use std::cmp::Reverse;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use crate::model::{LARGEST, Model, Remembered, built_in};
 use crate::temperatures::{Reading, Size, Temperatures, Unit};
@@ -20,10 +21,16 @@ mod platform;
 #[cfg(windows)]
 #[path = "camera/windows.rs"]
 mod platform;
+#[cfg(target_os = "android")]
+#[path = "camera/android.rs"]
+mod platform;
 #[path = "camera/recognise.rs"]
 mod recognise;
+#[cfg(any(target_os = "android", test))]
+#[path = "camera/uvc.rs"]
+mod uvc;
 pub(crate) use recognise::likely_scale;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "android", windows)))]
 mod platform {
     pub fn run(_: &super::Feed) -> Result<(), super::CameraError> {
         Err(super::CameraError::NotFound)
@@ -136,54 +143,77 @@ pub(crate) fn white_hot(temperatures: &[f32]) -> Vec<u8> {
 ///
 /// After it starts, the HT-203H closes its shutter three times in 14 seconds to
 /// calibrate itself. Until the third time, its temperatures are off by up to
-/// 25 °F. While the shutter is closed it repeats the last frame. Other cameras
-/// have a shutter too, so they get the same time.
+/// 25 °F. While the shutter is closed it repeats the last frame. If it was off for only
+/// a few seconds, the third time comes after 40 to 80 seconds, and until then it is
+/// about 6 °F off. Other cameras have a shutter too, so they get the same time.
 #[derive(Default)]
 struct WarmUp {
     last: Vec<u16>,
+    last_came: Option<Instant>,
     /// How often in a row the same frame has come.
     repeats: u32,
+    /// For how long that was.
+    held: u32,
     calibrations: u32,
     since_calibration: u32,
     pictures: u32,
     is_over: bool,
 }
 
-/// All in frames, of which there are 25 per second.
+/// All times are in frames, of which there are 25 per second.
 const SHUTTER_CLOSED: u32 = 5;
 /// The first few frames after a calibration still have the old temperatures.
 const AFTER_CALIBRATION: u32 = 25;
 const USUAL_WARM_UP: f32 = 390.0;
+/// How far the warm-up seems to be once it takes longer than usual.
+pub const SLOW_WARM_UP: f32 = 0.95;
 /// In case a camera calibrates itself without repeating frames.
 const LONGEST_WARM_UP: u32 = 1000;
+/// For one that has started to calibrate itself.
+const LONGEST_CALIBRATION: u32 = 3000;
 
 impl WarmUp {
-    /// Returns how far the warm-up is: 1 when it is over.
+    /// Returns how far the warm-up is: 1 when it is over. A slow device does not get
+    /// every frame, so the time counts too.
     fn follow(&mut self, frame: &Frame) -> f32 {
+        let now = Instant::now();
+        let since = self.last_came.replace(now).map(|last| now - last);
+        let frames = since.unwrap_or_default().as_secs_f32() * 25.0;
+        self.follow_after(frame, (frames.round() as u32).clamp(1, 25))
+    }
+
+    /// `frames` is how many there should have been since the last one, with this one.
+    fn follow_after(&mut self, frame: &Frame, frames: u32) -> f32 {
         if self.is_over {
             return 1.0;
         }
         if !frame.is_picture() {
             return 0.0;
         }
-        self.pictures += 1;
-        self.since_calibration += 1;
+        self.pictures += frames;
+        self.since_calibration += frames;
         if frame.raw == self.last {
             self.repeats += 1;
+            self.held += frames;
         } else {
-            if self.repeats >= SHUTTER_CLOSED {
+            if self.repeats >= 2 && self.held >= SHUTTER_CLOSED {
                 self.calibrations += 1;
                 self.since_calibration = 0;
             }
             self.repeats = 0;
+            self.held = 0;
             self.last.clone_from(&frame.raw);
         }
         let calibrated = self.calibrations >= 3 && self.since_calibration >= AFTER_CALIBRATION;
-        self.is_over = calibrated || self.pictures >= LONGEST_WARM_UP;
+        let longest = match self.calibrations {
+            0 => LONGEST_WARM_UP,
+            _ => LONGEST_CALIBRATION,
+        };
+        self.is_over = calibrated || self.pictures >= longest;
         if self.is_over {
             return 1.0;
         }
-        (self.pictures as f32 / USUAL_WARM_UP).min(0.95)
+        (self.pictures as f32 / USUAL_WARM_UP).min(SLOW_WARM_UP)
     }
 }
 
@@ -200,6 +230,9 @@ pub enum CameraError {
     NotFound,
     NotAllowed,
     Lost,
+    /// The app switched it off because another app was in front for too long.
+    #[cfg(target_os = "android")]
+    Rested,
     /// It is there, but the app cannot tell what it sends.
     Unreadable(String),
     Failed(String),
@@ -210,12 +243,19 @@ impl fmt::Display for CameraError {
         match self {
             Self::NotFound => write!(
                 f,
-                "The thermal camera was not found. Plug it into this computer and try again."
+                "The thermal camera was not found. Plug it into this {} and try again.",
+                if cfg!(phone) { "device" } else { "computer" }
             ),
             Self::NotAllowed if cfg!(windows) => write!(
                 f,
                 "Windows does not let this app use the camera. In Settings, open Privacy & \
                  security > Camera and switch on camera access for desktop apps."
+            ),
+            Self::NotAllowed if cfg!(target_os = "android") => write!(
+                f,
+                "The app was not allowed to use the camera. Try again and allow it. If Android \
+                 no longer asks, open Settings > Apps > Thermal Picker > Permissions and allow \
+                 Camera."
             ),
             Self::NotAllowed => write!(
                 f,
@@ -225,6 +265,12 @@ impl fmt::Display for CameraError {
             Self::Lost => write!(
                 f,
                 "The camera stopped sending. Check the plug and try again."
+            ),
+            #[cfg(target_os = "android")]
+            Self::Rested => write!(
+                f,
+                "The camera was switched off to save battery while the app was in the background. \
+                 Tap Take photo to start it again."
             ),
             Self::Unreadable(name) => write!(
                 f,
@@ -243,7 +289,7 @@ pub type Driver = Arc<dyn Fn(&Feed) -> Result<(), CameraError> + Send + Sync>;
 
 /// The real camera. `None` on systems the app cannot use it on.
 pub fn driver() -> Option<Driver> {
-    let is_supported = cfg!(any(target_os = "macos", windows));
+    let is_supported = cfg!(any(target_os = "macos", target_os = "android", windows));
     is_supported.then(|| Arc::new(platform::run) as Driver)
 }
 
@@ -532,8 +578,9 @@ mod tests {
 
     #[test]
     fn the_warm_up_ends_after_the_third_calibration() {
+        let first = read(&yuyv(512, 10), 512).unwrap();
         let frame = |i: u16| {
-            let mut frame = read(&yuyv(512, 10), 512).unwrap();
+            let mut frame = first.clone();
             frame.raw[0] = i;
             frame
         };
@@ -541,7 +588,9 @@ mod tests {
         let mut follow = |first: u16, frames: u16, repeats: u16| {
             let moving = (first..first + frames).map(&frame);
             let closed = (0..repeats).map(|_| frame(first + frames - 1));
-            let progress = moving.chain(closed).map(|frame| warm_up.follow(&frame));
+            let progress = moving
+                .chain(closed)
+                .map(|frame| warm_up.follow_after(&frame, 1));
             progress.last().unwrap()
         };
         assert!(follow(0, 100, 11) < 1.0);
@@ -554,8 +603,29 @@ mod tests {
 
         // A camera that never repeats a frame.
         let mut warm_up = WarmUp::default();
-        assert!((0..999).all(|i| warm_up.follow(&frame(i)) < 1.0));
-        assert_eq!(warm_up.follow(&frame(1000)), 1.0);
+        assert!((0..999).all(|i| warm_up.follow_after(&frame(i), 1) < 1.0));
+        assert_eq!(warm_up.follow_after(&frame(1000), 1), 1.0);
+
+        // An HT-203H that was off for two seconds: 6 °F too cold until frame 1946. The
+        // same on devices that only get every second or third frame.
+        for every in 1..=3 {
+            let mut warm_up = WarmUp::default();
+            let mut shown = 0;
+            let ready = (0..3000).step_by(every).find(|i| {
+                let closed = [180..190, 280..291, 1935..1946];
+                if !closed.iter().any(|time| time.contains(i)) {
+                    shown = *i;
+                }
+                warm_up.follow_after(&frame(shown), every as u32) >= 1.0
+            });
+            assert!((1946..2000).contains(&ready.unwrap()), "{every}: {ready:?}");
+        }
+
+        // One that stops calibrating itself is not waited for forever.
+        let mut warm_up = WarmUp::default();
+        let mut progress = (0..3000).map(|i| warm_up.follow_after(&frame(i.max(10)), 1));
+        assert!(progress.by_ref().take(2999).all(|progress| progress < 1.0));
+        assert_eq!(progress.next(), Some(1.0));
     }
 
     /// Nothing was found out about any camera yet.

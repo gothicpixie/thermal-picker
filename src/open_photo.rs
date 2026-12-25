@@ -37,6 +37,8 @@ pub struct OpenPhoto {
     pub name: String,
     /// Where it was opened from or saved to.
     pub path: Option<PathBuf>,
+    /// The whole file, on phones: they share it from here.
+    pub original: Option<Vec<u8>>,
     /// Stays the same when the file is renamed.
     pub id: String,
     texture: egui::TextureHandle,
@@ -60,6 +62,9 @@ pub struct OpenPhoto {
     /// The pixel that was pressed, until the pointer leaves it.
     pressed: Option<(usize, usize)>,
 }
+
+/// Shown instead of a temperature while nothing says how warm anything is.
+pub const NO_SCALE: &str = "no scale yet";
 
 /// Where the temperatures come from.
 pub enum Source {
@@ -191,6 +196,7 @@ impl OpenPhoto {
         Self {
             name,
             path: None,
+            original: None,
             id,
             texture: ctx.load_texture("photo", picture.clone(), show),
             automatic: picture.clone(),
@@ -425,7 +431,7 @@ impl OpenPhoto {
 
     pub fn reading(&self, column: usize, row: usize, unit: Unit) -> String {
         let Some(temperatures) = self.temperatures() else {
-            return "?".into();
+            return NO_SCALE.into();
         };
         let reading = temperatures.at(column, row, unit);
         reading.map_or(self.no_reading().into(), |reading| show(reading, unit))
@@ -442,6 +448,11 @@ impl OpenPhoto {
 
     pub fn is_from_handheld(&self) -> bool {
         matches!(&self.source, Source::Numbers(numbers) if numbers.are_from_handheld())
+    }
+
+    /// Whether the file itself holds temperatures.
+    pub fn has_measured_temperatures(&self) -> bool {
+        matches!(&self.source, Source::Numbers(numbers) if numbers.are_measured())
     }
 
     fn start_drag(&self, view: View, at: Pos2) -> Drag {

@@ -123,6 +123,11 @@ impl Numbers {
         matches!(self.source, Source::Handheld { .. })
     }
 
+    /// Whether they came from a camera, not from the brightness of a picture.
+    pub fn are_measured(&self) -> bool {
+        matches!(self.source, Source::Camera(_) | Source::Handheld { .. })
+    }
+
     fn camera(&self) -> Option<&Seen> {
         match &self.source {
             Source::Camera(camera) => Some(camera),
@@ -400,8 +405,9 @@ impl Numbers {
                          or a screenshot."
                     }
                     Source::Elsewhere(_) => {
-                        " If it is from HTi's app, switch on its coldest and hottest marks for the \
-                         next one."
+                        " If it is from HTi's app, turn on its point, line or box measuring tool \
+                         before you take the next one. The coldest and hottest marks only show while \
+                         one is on."
                     }
                 };
                 advice

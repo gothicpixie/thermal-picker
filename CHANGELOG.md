@@ -1,5 +1,26 @@
 # Changes
 
+## 0.9.0
+
+The first download for Android, which can also take photos with the camera plugged into
+the phone.
+
+- **Take photo** on Android, with the camera over USB. The photo is saved in
+  Pictures/Thermal Picker.
+- **Share original** on phones sends the photo's own file, with its temperatures. An
+  export has only your readings.
+- Phones held sideways show a larger picture while you aim, and everything fits.
+- After the camera was off for a few seconds, the app could say it was ready while the
+  temperatures were still about 6 °F too low. Now it waits until they are right, which can
+  take over a minute. This was wrong on computers too.
+- A photo without a temperature scale says "no scale yet" instead of "?", and what to do
+  about it.
+- For photos from HTi's app without marks, the app says how to get the marks.
+
+The Android app is new. It has been tried only on a virtual phone that got the pictures
+of a real HT-203H through a Mac, not yet on a real phone. If it does not work on yours,
+please [say so](https://github.com/gothicpixie/thermal-picker/issues).
+
 ## 0.8.0
 
 Has a settings page, and can tell you when there is a newer version.
