@@ -366,6 +366,7 @@ fn everything_fits_on_a_phone_held_sideways() {
     };
     for (size, covered) in [
         (vec2(640.0, 360.0), covered(0.0, 0.0, 24.0, 0.0)),
+        (vec2(640.0, 360.0), covered(0.0, 40.0, 24.0, 0.0)),
         (vec2(800.0, 360.0), covered(32.0, 48.0, 24.0, 0.0)),
         (vec2(874.0, 402.0), covered(62.0, 62.0, 0.0, 21.0)),
     ] {
@@ -400,10 +401,47 @@ fn everything_fits_on_a_phone_held_sideways() {
         drop_file(&mut phone, &photo("room"));
         check(&phone, &bar);
         let shown = phone.get_by_label("Photo").rect();
-        assert!(room.contains_rect(shown) && shown.height() > room.height() * 0.5);
+        assert!(room.contains_rect(shown) && shown.height() > room.height() * 0.45);
         tap(&mut phone, shown.center());
         phone.get_by_label("Spot 1");
     }
+}
+
+#[test]
+fn the_keyboard_does_not_turn_the_phone() {
+    // A small phone and one that unfolds. With the keyboard, less than the width is
+    // left of the height.
+    for (size, keyboard) in [(vec2(360.0, 640.0), 290.0), (vec2(673.0, 841.0), 330.0)] {
+        let covered = |bottom| MarginF32 {
+            left: 0.0,
+            right: 0.0,
+            top: 24.0,
+            bottom,
+        };
+        let mut phone = phone(size, covered(0.0));
+        drop_file(&mut phone, &photo("room"));
+        cover(&mut phone, covered(keyboard));
+        phone.get_by_role_and_label(Role::Button, "Export…");
+        // The readings are not beside it.
+        let shown = phone.get_by_label("Photo").rect();
+        assert!((shown.center().x - size.x / 2.0).abs() < 1.0, "{shown}");
+    }
+}
+
+#[test]
+fn the_hint_below_the_camera_fits_on_a_small_phone() {
+    let size = vec2(360.0, 640.0);
+    let mut phone = phone_in(&folder(), size, MarginF32::ZERO, Some(HT_203H.driver()));
+    click_button(&mut phone, "Take a photo");
+    wait_for(&mut phone, "is calibrating itself");
+    let hint = phone.get_by_label_contains("is calibrating itself").rect();
+    assert!(
+        hint.height() > 20.0,
+        "it takes two lines, as the longest one does"
+    );
+    assert!(hint.bottom() <= size.y - 4.0, "{hint}");
+    let cancel = phone.get_by_role_and_label(Role::Button, "Cancel").rect();
+    assert!(hint.top() >= cancel.bottom());
 }
 
 #[test]

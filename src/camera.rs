@@ -231,7 +231,6 @@ pub enum CameraError {
     NotAllowed,
     Lost,
     /// The app switched it off because another app was in front for too long.
-    #[cfg(target_os = "android")]
     Rested,
     /// It is there, but the app cannot tell what it sends.
     Unreadable(String),
@@ -266,7 +265,6 @@ impl fmt::Display for CameraError {
                 f,
                 "The camera stopped sending. Check the plug and try again."
             ),
-            #[cfg(target_os = "android")]
             Self::Rested => write!(
                 f,
                 "The camera was switched off to save battery while the app was in the background. \
@@ -428,7 +426,10 @@ impl Feed {
                 (Err(CameraError::NotFound), None) => {
                     return Err(problem.unwrap_or(CameraError::NotFound));
                 }
-                (Err(CameraError::NotAllowed), _) => return Err(CameraError::NotAllowed),
+                // No other camera would fare better.
+                (Err(error @ (CameraError::NotAllowed | CameraError::Rested)), _) => {
+                    return Err(error);
+                }
                 // Another one may still work.
                 (Err(error), Some(device)) if source.model.is_none() => {
                     source.broken.push(device);
@@ -809,16 +810,23 @@ mod tests {
 
     #[test]
     fn a_system_that_refuses_ends_the_search() {
-        let refused = [CameraError::NotAllowed, CameraError::Failed("no".into())];
-        for (error, chooses) in [(&refused[0], true), (&refused[1], false)] {
-            let answer = error.clone();
+        let failed = CameraError::Failed("no".into());
+        for (error, chooses) in [
+            (CameraError::NotAllowed, true),
+            (CameraError::Rested, true),
+            (failed, false),
+        ] {
+            let count = Arc::new(Mutex::new(0));
+            let (answer, runs) = (error.clone(), count.clone());
             let driver: Driver = Arc::new(move |feed| {
+                *lock(&runs) += 1;
                 if chooses {
-                    feed.choose(&[offer("New", &[(40, 60)])]);
+                    feed.choose(&[offer("New", &[(40, 60)]), offer("Other", &[(40, 60)])]);
                 }
                 Err(answer.clone())
             });
-            assert_eq!(feed(nothing()).run(&driver).as_ref(), Err(error));
+            assert_eq!(feed(nothing()).run(&driver), Err(error));
+            assert_eq!(*lock(&count), 1);
         }
     }
 }

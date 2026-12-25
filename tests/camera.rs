@@ -23,7 +23,8 @@ fn the_camera_sends_temperatures_that_hold_still() {
     };
     let mut ready: Option<(Instant, f32)> = None;
     loop {
-        assert!(start.elapsed() < Duration::from_secs(50), "never ready");
+        // Over a minute if the camera was on a few seconds ago.
+        assert!(start.elapsed() < Duration::from_secs(130), "never ready");
         std::thread::sleep(Duration::from_millis(5));
         let Some(sight) = camera.take_latest().unwrap() else {
             continue;

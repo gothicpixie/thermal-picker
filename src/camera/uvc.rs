@@ -124,6 +124,15 @@ impl Stream {
         request
     }
 
+    /// Whether the camera's answer is about other pictures than these. Some cameras
+    /// answer with numbers that mean nothing, and still send what they were asked for.
+    pub fn is_refused(&self, format: Format, answer: &[u8]) -> bool {
+        let numbers = |format: &Format| [format.format, format.frame];
+        let answered = answer.get(2..4);
+        let is_answered = |other: &Format| answered == Some(&numbers(other));
+        !is_answered(&format) && self.formats.iter().any(is_answered)
+    }
+
     /// The narrowest lane that is wide enough for what the camera answered.
     pub fn lane(&self, answer: &[u8]) -> Option<Lane> {
         let needed = answer.get(22..26)?.try_into().ok()?;
@@ -282,6 +291,18 @@ mod tests {
             let stream = Stream::find(&newer).expect("still a camera");
             assert_eq!(stream.request(stream.formats[0]).len(), length);
         }
+    }
+
+    #[test]
+    fn an_answer_about_other_pictures_is_noticed() {
+        let stream = Stream::find(HT_203H).unwrap();
+        let (format, other) = (stream.formats[0], stream.formats[1]);
+        assert!(!stream.is_refused(format, &stream.request(format)));
+        assert!(stream.is_refused(format, &stream.request(other)));
+        let mut answer = stream.request(format);
+        answer[2..4].fill(0);
+        assert!(!stream.is_refused(format, &answer));
+        assert!(!stream.is_refused(format, &answer[..3]));
     }
 
     #[test]

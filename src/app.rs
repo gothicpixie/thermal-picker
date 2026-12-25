@@ -450,7 +450,11 @@ impl App {
         let has_temperatures = photo.has_measured_temperatures();
         #[cfg(phone)]
         {
-            let name = photo.name.replace('/', "-");
+            // On Android, any app can offer photos, under any name.
+            let name = match photo.name.replace(['/', '\0'], "-") {
+                name if ["", ".", ".."].contains(&name.as_str()) => "Photo".into(),
+                name => name,
+            };
             let copy = system::new_export_folder().and_then(|folder| {
                 let copy = folder.join(name);
                 std::fs::write(&copy, file)?;

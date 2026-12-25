@@ -49,7 +49,10 @@ public class MainActivity extends NativeActivity {
     /** The photo that was chosen last. */
     private Uri latest;
 
-    /** The cameras that are open, and their names. */
+    /**
+     * The cameras that are open, and their names. Whoever opens them holds this lock while Android
+     * asks for permission, so the main thread must never wait for it.
+     */
     private final List<UsbDeviceConnection> cameras = new ArrayList<>();
     private final List<String> cameraNames = new ArrayList<>();
     /** Opens once Android has the answer to whether the app may use cameras. */
@@ -221,48 +224,50 @@ public class MainActivity extends NativeActivity {
      * must not be called in the main thread. Returns how many there are, or -1 if the app is not
      * allowed to use any of them.
      */
-    synchronized int openCameras() throws InterruptedException {
-        closeCameras();
-        UsbManager usb = getSystemService(UsbManager.class);
-        List<UsbDevice> found = new ArrayList<>();
-        if (usb != null) {
-            for (UsbDevice device : usb.getDeviceList().values()) {
-                if (isCamera(device)) {
-                    found.add(device);
+    int openCameras() throws InterruptedException {
+        synchronized (cameras) {
+            closeCameras();
+            UsbManager usb = getSystemService(UsbManager.class);
+            List<UsbDevice> found = new ArrayList<>();
+            if (usb != null) {
+                for (UsbDevice device : usb.getDeviceList().values()) {
+                    if (isCamera(device)) {
+                        found.add(device);
+                    }
                 }
             }
-        }
-        if (found.isEmpty()) {
-            return 0;
-        }
-        // Without this, Android refuses USB cameras without asking.
-        if (!mayUseCameras()) {
-            answered = new CountDownLatch(1);
-            runOnUiThread(() ->
-                    requestPermissions(new String[] {Manifest.permission.CAMERA}, ALLOW));
-            answered.await();
+            if (found.isEmpty()) {
+                return 0;
+            }
+            // Without this, Android refuses USB cameras without asking.
             if (!mayUseCameras()) {
-                return -1;
+                answered = new CountDownLatch(1);
+                runOnUiThread(() ->
+                        requestPermissions(new String[] {Manifest.permission.CAMERA}, ALLOW));
+                answered.await();
+                if (!mayUseCameras()) {
+                    return -1;
+                }
             }
+            boolean isRefused = false;
+            for (UsbDevice device : found) {
+                if (!usb.hasPermission(device)) {
+                    ask(usb, device);
+                }
+                if (!usb.hasPermission(device)) {
+                    // It may also have been unplugged.
+                    isRefused |= usb.getDeviceList().containsKey(device.getDeviceName());
+                    continue;
+                }
+                UsbDeviceConnection camera = usb.openDevice(device);
+                if (camera != null) {
+                    String name = device.getProductName();
+                    cameras.add(camera);
+                    cameraNames.add(name == null ? "USB camera" : name);
+                }
+            }
+            return cameras.isEmpty() && isRefused ? -1 : cameras.size();
         }
-        boolean isRefused = false;
-        for (UsbDevice device : found) {
-            if (!usb.hasPermission(device)) {
-                ask(usb, device);
-            }
-            if (!usb.hasPermission(device)) {
-                // It may also have been unplugged.
-                isRefused |= usb.getDeviceList().containsKey(device.getDeviceName());
-                continue;
-            }
-            UsbDeviceConnection camera = usb.openDevice(device);
-            if (camera != null) {
-                String name = device.getProductName();
-                cameras.add(camera);
-                cameraNames.add(name == null ? "USB camera" : name);
-            }
-        }
-        return cameras.isEmpty() && isRefused ? -1 : cameras.size();
     }
 
     String cameraName(int i) {
@@ -274,12 +279,14 @@ public class MainActivity extends NativeActivity {
         return cameras.get(i).getFileDescriptor();
     }
 
-    synchronized void closeCameras() {
-        for (UsbDeviceConnection camera : cameras) {
-            camera.close();
+    void closeCameras() {
+        synchronized (cameras) {
+            for (UsbDeviceConnection camera : cameras) {
+                camera.close();
+            }
+            cameras.clear();
+            cameraNames.clear();
         }
-        cameras.clear();
-        cameraNames.clear();
     }
 
     private static boolean isCamera(UsbDevice device) {
@@ -355,10 +362,15 @@ public class MainActivity extends NativeActivity {
             getContentResolver().update(photo, done, null, null);
             return null;
         } catch (Exception error) {
-            if (photo != null) {
-                getContentResolver().delete(photo, null, null);
+            try {
+                if (photo != null) {
+                    getContentResolver().delete(photo, null, null);
+                }
+            } catch (Exception ignored) {
+                // What went wrong first says more.
             }
-            return String.valueOf(error.getLocalizedMessage());
+            String why = error.getLocalizedMessage();
+            return why == null ? error.toString() : why;
         }
     }
 }

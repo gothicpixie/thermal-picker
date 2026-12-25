@@ -59,8 +59,7 @@ pub fn run(feed: &Feed) -> Result<(), CameraError> {
 }
 
 /// Returns when the camera is no longer wanted, or was in the background for too long.
-/// `received` tells whether there was
-/// a picture.
+/// `received` tells whether there was a picture.
 fn watch(
     feed: &Feed,
     usb: &Usb,
@@ -104,6 +103,9 @@ fn negotiate(usb: &Usb, stream: &Stream, format: Format) -> io::Result<Lane> {
     let mut settings = stream.request(format);
     usb.set(PROBE, stream.interface, &mut settings)?;
     usb.get(PROBE, stream.interface, &mut settings)?;
+    if stream.is_refused(format, &settings) {
+        return Err(Error::other("it offers only other pictures."));
+    }
     usb.set(COMMIT, stream.interface, &mut settings)?;
     let lane = stream.lane(&settings);
     lane.ok_or_else(|| Error::other("it does not say how it sends pictures."))
@@ -350,10 +352,11 @@ impl<'a> Transfers<'a> {
     }
 
     /// Waits a moment for data. Hands over every packet, or `None` for one that got
-    /// lost.
+    /// lost. Returns now and then even if there is always more.
     fn receive(&mut self, mut take: impl FnMut(Option<&[u8]>)) -> io::Result<()> {
         self.wait()?;
-        while let Some(request) = self.reap()? {
+        for _ in 0..TRANSFERS {
+            let Some(request) = self.reap()? else { break };
             // SAFETY: the kernel gave it back, so nobody else uses it. A packet lies
             // where it would if all of them were full.
             unsafe {

@@ -98,6 +98,8 @@ impl Aim {
 
     pub fn ui(&mut self, ui: &mut Ui, unit: Unit) -> Option<Choice> {
         const CONTROLS: f32 = 116.0;
+        /// With room for a second line of text.
+        const CONTROLS_NARROW: f32 = 134.0;
         const CONTROLS_BESIDE: f32 = 190.0;
         let progress = self.sight.as_ref().map_or(0.0, |sight| sight.warm_up);
         let is_ready = progress >= 1.0;
@@ -107,7 +109,9 @@ impl Aim {
         let (above, below) = if is_sideways {
             whole.split_left_right_at_x(whole.right() - CONTROLS_BESIDE)
         } else {
-            whole.split_top_bottom_at_y(whole.bottom() - CONTROLS)
+            let is_narrow = whole.width() < 520.0;
+            let height = if is_narrow { CONTROLS_NARROW } else { CONTROLS };
+            whole.split_top_bottom_at_y(whole.bottom() - height)
         };
 
         let model = self.sight.as_ref().map(|sight| &sight.frame.model);

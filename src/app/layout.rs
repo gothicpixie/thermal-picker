@@ -19,6 +19,8 @@ use crate::widgets::{self, Look, Tone};
 
 /// Narrower than this, the window is laid out as on a phone.
 const NARROW: f32 = 760.0;
+/// The least a phone held sideways needs for the readings beside the photo.
+const SIDEWAYS: f32 = 600.0;
 /// Height of the top bar. macOS puts its window buttons in the middle of it.
 const BAR: f32 = 52.0;
 /// Width of the readings beside the photo.
@@ -48,7 +50,10 @@ impl eframe::App for App {
         }
         let room = ctx.content_rect();
         // On a phone held sideways, the photo needs the height more than anything.
-        let is_sideways = self.is_phone && room.width() > room.height();
+        // The keyboard leaves less height, but does not turn the phone.
+        let screen = ctx.viewport_rect();
+        let is_sideways =
+            self.is_phone && screen.width() > screen.height() && room.width() >= SIDEWAYS;
         let is_narrow = room.width() < NARROW && !is_sideways;
         let uncovered = UiBuilder::new().max_rect(room);
         ui.scope_builder(uncovered, |ui| {
@@ -106,7 +111,8 @@ impl App {
         match action {
             Action::Open | Action::Paste => true,
             Action::TakePhoto => !self.is_aiming(),
-            Action::Share | Action::Export => self.shows_photo(),
+            Action::Share => self.shows_photo() && self.original().is_some(),
+            Action::Export => self.shows_photo(),
         }
     }
 
